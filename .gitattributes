@@ -1,0 +1,36 @@
+# Enforce LF line endings across Windows + WSL2 to prevent Bash/Makefile/Verilator CRLF errors
+* text=auto eol=lf
+
+# HDL & Constraints
+*.v   text eol=lf
+*.vh  text eol=lf
+*.sv  text eol=lf
+*.svh text eol=lf
+*.xdc text eol=lf
+*.tcl text eol=lf
+
+# Software, Scripts & Build Files
+*.c   text eol=lf
+*.h   text eol=lf
+*.S   text eol=lf
+*.s   text eol=lf
+*.ld  text eol=lf
+*.sh  text eol=lf
+*.py  text eol=lf
+*.md  text eol=lf
+*.coe text eol=lf
+*.hex text eol=lf
+Makefile text eol=lf
+*.mk  text eol=lf
+
+# Windows-only Scripts
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary Files
+*.bit binary
+*.bin binary
+*.png binary
+*.jpg binary
+*.pdf binary

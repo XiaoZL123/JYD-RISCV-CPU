@@ -1,0 +1,89 @@
+# =============================================================================
+# Vivado / Xilinx FPGA Build Artifacts
+# =============================================================================
+.Xil/
+*.jou
+*.log
+*.str
+*.backup.jou
+*.backup.log
+*.backup.str
+*.hbs
+*.hwdef
+*.ltx
+*.mmi
+*.prm
+*.bit
+*.bin
+*.mcs
+*.dcp
+*.edif
+*.edf
+*.ngc
+*.rpt
+*.pb
+*.wdb
+*.wcfg
+webtalk*
+usage_statistics_webtalk.*
+
+# Vivado generated project subdirectories (prefer Tcl-based / source-only Git tracking)
+*.cache/
+*.hw/
+*.ip_user_files/
+*.runs/
+*.sim/
+*.gen/
+*.srcs/**/ip/**/*.xml
+NA/
+
+# =============================================================================
+# Verilator & RTL Simulation Artifacts
+# =============================================================================
+obj_dir/
+sim/build/
+*.vcd
+*.fst
+*.fst.hier
+*.ghw
+*.wlf
+*.daidir/
+simv
+csrc/
+ucli.key
+
+# =============================================================================
+# RISC-V Software / GCC Build Artifacts
+# =============================================================================
+sw/**/build/
+*.o
+*.d
+*.a
+*.elf
+*.dis
+*.dump
+*.map
+*.out
+
+# =============================================================================
+# Python / Scripts / Host Tools
+# =============================================================================
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# =============================================================================
+# OS & Editor Temporary Files
+# =============================================================================
+.DS_Store
+Thumbs.db
+Desktop.ini
+*~
+*.swp
+*.swo
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
