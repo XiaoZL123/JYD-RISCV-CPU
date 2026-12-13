@@ -34,9 +34,10 @@ Write-Host "====================================================================
 Write-Host "  JYD RISC-V Toolchain Setup -> $TargetRoot" -ForegroundColor Cyan
 Write-Host "============================================================================" -ForegroundColor Cyan
 
-# 2. Prepare directories on D: drive
+# 2. Prepare directories on D: drive & grant current user R/W access for non-admin WSL daily use
 New-Item -ItemType Directory -Force -Path $TargetRoot, $UbuntuDir, $DownloadDir | Out-Null
-Write-Host "[OK] Created target folders under $TargetRoot" -ForegroundColor Green
+& icacls.exe $TargetRoot /grant "${env:USERNAME}:(OI)(CI)F" /Q | Out-Null
+Write-Host "[OK] Created target folders & granted user permissions under $TargetRoot" -ForegroundColor Green
 
 # Stage pure-LF bash provisioning script onto D: (avoids non-ASCII path & CRLF issues)
 if (-not (Test-Path $BashSource)) {
@@ -130,20 +131,40 @@ $existingDistros = (& wsl.exe --list --quiet 2>$null) -replace "`0", "" | ForEac
 $ErrorActionPreference = "Stop"
 
 if ($existingDistros -notcontains $DistroName) {
-    Write-Host "[STEP] Downloading & installing $DistroName directly to $UbuntuDir ..." -ForegroundColor Yellow
-    $ErrorActionPreference = "Continue"
-    & wsl.exe --install $DistroName --web-download --location $UbuntuDir --no-launch
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "[WARN] Retrying without --web-download..." -ForegroundColor Yellow
-        & wsl.exe --install $DistroName --location $UbuntuDir --no-launch
+    # Download Ubuntu 24.04 WSL image directly from Tsinghua TUNA mirror to D:\gctools\FPGA\riscv_env\downloads
+    # (Avoids Microsoft Store 403 error and downloads at full domestic mirror speed)
+    $WslArchive = Join-Path $DownloadDir "ubuntu-24.04.5-wsl-amd64.wsl"
+    if (-not (Test-Path $WslArchive)) {
+        $TunaUrl     = "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-releases/24.04/ubuntu-24.04.5-wsl-amd64.wsl"
+        $OfficialUrl = "https://cloud-images.ubuntu.com/wsl/releases/24.04/current/ubuntu-noble-wsl-amd64-24.04lts.rootfs.tar.gz"
+        Write-Host "[STEP] Downloading Ubuntu 24.04 WSL image from Tsinghua TUNA mirror to D: drive..." -ForegroundColor Yellow
+        $ErrorActionPreference = "Continue"
+        & curl.exe -fL --retry 3 -o "$WslArchive.part" $TunaUrl
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[WARN] TUNA mirror failed, trying official Ubuntu cloud mirror..." -ForegroundColor Yellow
+            & curl.exe -fL --retry 3 -o "$WslArchive.part" $OfficialUrl
+        }
+        $ErrorActionPreference = "Stop"
+        if (-not (Test-Path "$WslArchive.part")) {
+            Write-Host "[ERROR] Failed to download Ubuntu 24.04 WSL image." -ForegroundColor Red
+            Read-Host "Press Enter to exit"
+            exit 1
+        }
+        Move-Item -Force "$WslArchive.part" $WslArchive
+    } else {
+        Write-Host "[OK] Found cached Ubuntu 24.04 archive: $WslArchive" -ForegroundColor Green
     }
+
+    Write-Host "[STEP] Importing $DistroName directly into $UbuntuDir ..." -ForegroundColor Yellow
+    $ErrorActionPreference = "Continue"
+    & wsl.exe --import $DistroName $UbuntuDir $WslArchive --version 2
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "[WARN] Fallback: standard install + move to $UbuntuDir ..." -ForegroundColor Yellow
-        & wsl.exe --install -d $DistroName --web-download --no-launch
-        & wsl.exe --terminate $DistroName 2>$null
-        & wsl.exe --manage $DistroName --move $UbuntuDir
+        Write-Host "[WARN] Retrying via wsl --install --from-file..." -ForegroundColor Yellow
+        & wsl.exe --install --from-file $WslArchive --name $DistroName --location $UbuntuDir --no-launch
     }
     $ErrorActionPreference = "Stop"
+
+    & icacls.exe $TargetRoot /grant "${env:USERNAME}:(OI)(CI)F" /T /Q | Out-Null
 } else {
     Write-Host "[OK] $DistroName is already registered in WSL." -ForegroundColor Green
 }
