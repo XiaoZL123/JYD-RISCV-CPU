@@ -130,7 +130,8 @@ echo "==========================================================================
 if [ ! -x /opt/riscv/spike/bin/spike ]; then
     SPIKE_SRC="/tmp/riscv-isa-sim"
     rm -rf "${SPIKE_SRC}"
-    if git clone --depth=1 https://github.com/riscv-software-src/riscv-isa-sim.git "${SPIKE_SRC}"; then
+    if git clone --depth=1 https://github.com/riscv-software-src/riscv-isa-sim.git "${SPIKE_SRC}" || \
+       git clone --depth=1 https://gitee.com/mirrors/riscv-isa-sim.git "${SPIKE_SRC}"; then
         mkdir -p "${SPIKE_SRC}/build"
         pushd "${SPIKE_SRC}/build" >/dev/null
         ../configure --prefix=/opt/riscv/spike --enable-commitlog
