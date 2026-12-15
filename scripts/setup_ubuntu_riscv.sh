@@ -128,10 +128,17 @@ echo "==========================================================================
 echo "  [4/5] Building & Installing Spike (riscv-isa-sim) for DiffTest"
 echo "============================================================================"
 if [ ! -x /opt/riscv/spike/bin/spike ]; then
-    SPIKE_SRC="/tmp/riscv-isa-sim"
+    export GIT_TERMINAL_PROMPT=0
+    git config --system --add safe.directory '*' || true
+    SPIKE_SRC="/var/tmp/riscv-isa-sim"
     rm -rf "${SPIKE_SRC}"
-    if git clone --depth=1 https://github.com/riscv-software-src/riscv-isa-sim.git "${SPIKE_SRC}" || \
-       git clone --depth=1 https://gitee.com/mirrors/riscv-isa-sim.git "${SPIKE_SRC}"; then
+    if git clone --recurse-submodules --depth=1 https://github.com/riscv-software-src/riscv-isa-sim.git "${SPIKE_SRC}"; then
+        echo "[INFO] Cloned Spike with submodules from GitHub."
+    elif git clone --depth=400 https://gitee.com/mirrors/riscv-isa-sim.git "${SPIKE_SRC}"; then
+        echo "[INFO] Cloned Spike from Gitee mirror (checking out self-contained softfloat revision)..."
+        git -C "${SPIKE_SRC}" checkout 1975100~1
+    fi
+    if [ -d "${SPIKE_SRC}" ]; then
         mkdir -p "${SPIKE_SRC}/build"
         pushd "${SPIKE_SRC}/build" >/dev/null
         ../configure --prefix=/opt/riscv/spike --enable-commitlog
@@ -141,7 +148,7 @@ if [ ! -x /opt/riscv/spike/bin/spike ]; then
         rm -rf "${SPIKE_SRC}"
         echo "[OK] Installed Spike to /opt/riscv/spike/bin/spike"
     else
-        echo "[WARN] Could not clone Spike from GitHub right now; re-run script anytime to retry."
+        echo "[WARN] Could not clone Spike right now; re-run script anytime to retry."
     fi
 else
     echo "[OK] Spike already installed."
