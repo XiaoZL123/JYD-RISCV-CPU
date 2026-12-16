@@ -32,6 +32,7 @@ sw/third_party/
 *.wcfg
 webtalk*
 usage_statistics_webtalk.*
+clockInfo.txt
 
 # Vivado generated project subdirectories (prefer Tcl-based / source-only Git tracking)
 *.cache/
