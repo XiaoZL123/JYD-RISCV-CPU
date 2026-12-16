@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 // =============================================================================
-// IF Stage — Synchronous BRAM / I-Cache Ready with valid/ready + 1-entry Skid
+// IF Stage — High-Freq Synchronous BRAM / I-Cache Ready + Parallel PC+4 Adders
 // =============================================================================
 
 module if_stage
@@ -9,7 +9,7 @@ module if_stage
     input  logic        clk,
     input  logic        rst,
 
-    // Redirect from EX stage (branch / jump)
+    // Registered redirect from MEM1 stage (pure FF -> cuts EX->IF critical path)
     input  logic        redirect_valid,
     input  logic [31:0] redirect_pc,
 
@@ -34,7 +34,12 @@ module if_stage
     logic [31:0] skid_pc;
     logic [31:0] skid_inst;
 
-    // Next fetch request: redirect takes priority immediately to cut branch penalty
+    // Parallel +4 adders keep redirect mux AFTER carry chains (200MHz+ friendly)
+    logic [31:0] pc_plus4, redirect_plus4, next_pc_after_issue;
+    assign pc_plus4            = pc_reg      + 32'd4;
+    assign redirect_plus4      = redirect_pc + 32'd4;
+    assign next_pc_after_issue = redirect_valid ? redirect_plus4 : pc_plus4;
+
     logic        can_issue;
     assign can_issue      = redirect_valid || (id_ready && !skid_valid);
     assign ibus_req_valid = !rst && can_issue;
@@ -70,12 +75,11 @@ module if_stage
             if (ibus_req_valid && ibus_req_ready) begin
                 inflight_valid <= 1'b1;
                 inflight_pc    <= ibus_req_addr;
-                pc_reg         <= ibus_req_addr + 32'd4;
+                pc_reg         <= next_pc_after_issue;
             end else if (redirect_valid) begin
                 inflight_valid <= 1'b0;
                 pc_reg         <= redirect_pc;
             end else if (inflight_valid && ibus_rsp_valid) begin
-                // Response consumed (either by ID or by skid buffer)
                 inflight_valid <= 1'b0;
             end
 

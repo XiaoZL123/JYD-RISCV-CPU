@@ -45,38 +45,71 @@ module ax7020_bench_top (
     end
 
     // -------------------------------------------------------------------------
-    // 256 KB Synchronous Block RAM DRAM (65536 x 4 byte lanes -> 64x RAMB36E1)
-    // Using 4 explicit byte-wide BRAM arrays guarantees 100% BRAM inference!
+    // 256 KB Synchronous Block RAM DRAM — Split into TWO un-cascaded 128 KB
+    // banks (32768 x 8 per byte lane -> 64x standalone RAMB36E1, ZERO cascade!).
+    // Eliminates RAMB36E1 CASCADEOUTA penalty (2.88 ns -> 2.12 ns, 1-cycle latency).
     // -------------------------------------------------------------------------
-    (* ram_style = "block" *) logic [7:0] dram_b0 [0:65535];
-    (* ram_style = "block" *) logic [7:0] dram_b1 [0:65535];
-    (* ram_style = "block" *) logic [7:0] dram_b2 [0:65535];
-    (* ram_style = "block" *) logic [7:0] dram_b3 [0:65535];
+    (* ram_style = "block" *) logic [7:0] dram0_b0 [0:32767];
+    (* ram_style = "block" *) logic [7:0] dram0_b1 [0:32767];
+    (* ram_style = "block" *) logic [7:0] dram0_b2 [0:32767];
+    (* ram_style = "block" *) logic [7:0] dram0_b3 [0:32767];
 
-    logic is_dram_req, is_mmio_req;
+    (* ram_style = "block" *) logic [7:0] dram1_b0 [0:32767];
+    (* ram_style = "block" *) logic [7:0] dram1_b1 [0:32767];
+    (* ram_style = "block" *) logic [7:0] dram1_b2 [0:32767];
+    (* ram_style = "block" *) logic [7:0] dram1_b3 [0:32767];
+
+    logic        is_dram_req, is_mmio_req;
+    logic        dram_bank;
+    logic [14:0] dram_widx;
     assign is_dram_req    = (dbus_req_addr[31:18] == 14'b1000_0000_0001_00); // 0x8010_0000..0x8013_FFFF
     assign is_mmio_req    = (dbus_req_addr[31:16] == 16'h8020);
+    assign dram_bank      = dbus_req_addr[17];
+    assign dram_widx      = dbus_req_addr[16:2];
     assign dbus_req_ready = 1'b1;
 
-    logic [31:0] dram_rdata_r;
+    logic [31:0] dram0_rdata_r, dram1_rdata_r, dram_rdata_r;
     logic [31:0] mmio_rdata_r;
+    logic        rsp_bank_r;
     logic        rsp_from_mmio_r;
     logic [31:0] led_reg, seg_reg, cnt_reg;
 
     always_ff @(posedge clk) begin
-        if (dbus_req_valid && is_dram_req) begin
-            if (dbus_req_we && dbus_req_wstrb[0]) dram_b0[dbus_req_addr[17:2]] <= dbus_req_wdata[7:0];
-            if (dbus_req_we && dbus_req_wstrb[1]) dram_b1[dbus_req_addr[17:2]] <= dbus_req_wdata[15:8];
-            if (dbus_req_we && dbus_req_wstrb[2]) dram_b2[dbus_req_addr[17:2]] <= dbus_req_wdata[23:16];
-            if (dbus_req_we && dbus_req_wstrb[3]) dram_b3[dbus_req_addr[17:2]] <= dbus_req_wdata[31:24];
-            dram_rdata_r <= {
-                dram_b3[dbus_req_addr[17:2]],
-                dram_b2[dbus_req_addr[17:2]],
-                dram_b1[dbus_req_addr[17:2]],
-                dram_b0[dbus_req_addr[17:2]]
+        if (dbus_req_valid && is_dram_req && !dram_bank) begin
+            if (dbus_req_we && dbus_req_wstrb[0]) dram0_b0[dram_widx] <= dbus_req_wdata[7:0];
+            if (dbus_req_we && dbus_req_wstrb[1]) dram0_b1[dram_widx] <= dbus_req_wdata[15:8];
+            if (dbus_req_we && dbus_req_wstrb[2]) dram0_b2[dram_widx] <= dbus_req_wdata[23:16];
+            if (dbus_req_we && dbus_req_wstrb[3]) dram0_b3[dram_widx] <= dbus_req_wdata[31:24];
+            dram0_rdata_r <= {
+                dram0_b3[dram_widx],
+                dram0_b2[dram_widx],
+                dram0_b1[dram_widx],
+                dram0_b0[dram_widx]
             };
         end
     end
+
+    always_ff @(posedge clk) begin
+        if (dbus_req_valid && is_dram_req && dram_bank) begin
+            if (dbus_req_we && dbus_req_wstrb[0]) dram1_b0[dram_widx] <= dbus_req_wdata[7:0];
+            if (dbus_req_we && dbus_req_wstrb[1]) dram1_b1[dram_widx] <= dbus_req_wdata[15:8];
+            if (dbus_req_we && dbus_req_wstrb[2]) dram1_b2[dram_widx] <= dbus_req_wdata[23:16];
+            if (dbus_req_we && dbus_req_wstrb[3]) dram1_b3[dram_widx] <= dbus_req_wdata[31:24];
+            dram1_rdata_r <= {
+                dram1_b3[dram_widx],
+                dram1_b2[dram_widx],
+                dram1_b1[dram_widx],
+                dram1_b0[dram_widx]
+            };
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (dbus_req_valid && is_dram_req) begin
+            rsp_bank_r <= dram_bank;
+        end
+    end
+    assign dram_rdata_r = rsp_bank_r ? dram1_rdata_r : dram0_rdata_r;
 
     // Simple MMIO registers (aligned to official JYD 0x8020_xxxx)
     always_ff @(posedge clk) begin

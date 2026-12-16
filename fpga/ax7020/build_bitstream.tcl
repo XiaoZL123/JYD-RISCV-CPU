@@ -94,6 +94,7 @@ set rtl_files [list \
     "$root_dir/rtl/core/id_stage.sv" \
     "$root_dir/rtl/core/ex_stage.sv" \
     "$root_dir/rtl/core/mem_stage.sv" \
+    "$root_dir/rtl/core/mem2_stage.sv" \
     "$root_dir/rtl/core/wb_stage.sv" \
     "$root_dir/rtl/core/hazard_ctrl.sv" \
     "$root_dir/rtl/core/jyd_core.sv" \

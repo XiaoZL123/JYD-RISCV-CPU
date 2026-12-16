@@ -1,6 +1,7 @@
 `timescale 1ns / 1ps
 // =============================================================================
 // JYD-RISCV-CPU Shared Package (Pure Standard SystemVerilog)
+// 6-Stage High-Frequency Pipeline: IF -> ID -> EX -> MEM1 -> MEM2 -> WB
 // =============================================================================
 
 package jyd_pkg;
@@ -53,9 +54,17 @@ package jyd_pkg;
     } mem_size_e;
 
     typedef enum logic [1:0] {
+        EX_RES_ADD  = 2'b00,
+        EX_RES_SLL  = 2'b01,
+        EX_RES_SRLA = 2'b10,
+        EX_RES_FAST = 2'b11
+    } ex_res_sel_e;
+
+    typedef enum logic [1:0] {
         FWD_NONE = 2'b00,
-        FWD_MEM  = 2'b01,
-        FWD_WB   = 2'b10
+        FWD_MEM1 = 2'b01,
+        FWD_MEM2 = 2'b10,
+        FWD_WB   = 2'b11
     } fwd_sel_e;
 
     // IF -> ID stage packet
@@ -67,11 +76,12 @@ package jyd_pkg;
         logic [3:0]  exc_code;
     } if_id_t;
 
-    // ID -> EX stage packet (pre-reserved fields for M-ext / FPU / CSR / Exceptions)
+    // ID -> EX stage packet (pre-folded operands + pre-computed forwarding selects -> >200MHz EX!)
     typedef struct packed {
         logic        valid;
         logic [31:0] pc;
         logic [31:0] pc_plus4;
+        logic [31:0] br_jal_target;
         logic [31:0] inst;
         logic [4:0]  rs1;
         logic [4:0]  rs2;
@@ -79,14 +89,22 @@ package jyd_pkg;
         logic        uses_rs1;
         logic        uses_rs2;
         logic        rd_we;
-        logic [31:0] rs1_data;
-        logic [31:0] rs2_data;
-        logic [31:0] imm;
+        logic [31:0] rs1_or_pc;      // Already holds PC for AUIPC, else rf_rdata1
+        logic [31:0] rs2_or_imm;     // Already holds imm for alu_src_b_imm, else rf_rdata2
+        logic [31:0] rs2_raw;        // Raw rf_rdata2 for STORE data path
+        fwd_sel_e    fwd_a;          // Pure-FF registered forwarding select for alu_a
+        fwd_sel_e    fwd_b_alu;      // Pure-FF registered forwarding select for alu_b
+        fwd_sel_e    fwd_b_store;    // Pure-FF registered forwarding select for store_data
         alu_op_e     alu_op;
+        ex_res_sel_e ex_res_sel;     // Pre-decoded 4-way EX mux select (ADD/SLL/SRLA/FAST)
+        logic        alu_sub;        // Pre-decoded 1-bit FF for unified add/sub
+        logic        alu_is_sra;     // Pre-decoded 1-bit FF for arithmetic right shift
+        logic        is_slt;         // Pre-decoded 1-bit FF for SLT/SLTU bit-0 direct mux
+        logic        is_slt_signed;  // Pre-decoded 1-bit FF (1=SLT, 0=SLTU)
         logic        is_muldiv;
         muldiv_op_e  muldiv_op;
-        logic        alu_src_a_pc;   // 1: PC (AUIPC), 0: rs1
-        logic        alu_src_b_imm;  // 1: imm, 0: rs2
+        logic        alu_src_a_pc;   // Used in ID for pre-folding
+        logic        alu_src_b_imm;  // Used in ID for pre-folding
         logic        is_branch;
         logic [2:0]  branch_f3;
         logic        is_jal;
@@ -99,7 +117,7 @@ package jyd_pkg;
         logic [3:0]  exc_code;
     } id_ex_t;
 
-    // EX -> MEM stage packet
+    // EX -> MEM1 stage packet (carries registered redirect for >200MHz IF decoupling)
     typedef struct packed {
         logic        valid;
         logic [31:0] pc;
@@ -112,11 +130,13 @@ package jyd_pkg;
         logic        is_store;
         mem_size_e   mem_size;
         logic        mem_unsigned;
+        logic        redirect_valid;
+        logic [31:0] redirect_pc;
         logic        exc_valid;
         logic [3:0]  exc_code;
-    } ex_mem_t;
+    } ex_mem1_t;
 
-    // MEM -> WB stage packet
+    // MEM1 -> MEM2 stage packet (receives sync BRAM/MMIO response & aligns Loads)
     typedef struct packed {
         logic        valid;
         logic [31:0] pc;
@@ -130,6 +150,18 @@ package jyd_pkg;
         logic        mem_unsigned;
         logic        exc_valid;
         logic [3:0]  exc_code;
-    } mem_wb_t;
+    } mem1_mem2_t;
+
+    // MEM2 -> WB stage packet (100% pure registered wb_data -> zero-LUT forwarding/writeback)
+    typedef struct packed {
+        logic        valid;
+        logic [31:0] pc;
+        logic [31:0] inst;
+        logic [4:0]  rd;
+        logic        rd_we;
+        logic [31:0] wb_data;
+        logic        exc_valid;
+        logic [3:0]  exc_code;
+    } mem2_wb_t;
 
 endpackage
