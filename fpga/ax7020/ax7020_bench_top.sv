@@ -39,9 +39,7 @@ module ax7020_bench_top (
     assign ibus_req_ready = 1'b1;
     always_ff @(posedge clk) begin
         ibus_rsp_valid <= !rst && ibus_req_valid;
-        if (ibus_req_valid) begin
-            ibus_rsp_rdata <= irom_mem[ibus_req_addr[15:2]];
-        end
+        ibus_rsp_rdata <= irom_mem[ibus_req_addr[15:2]];
     end
 
     // -------------------------------------------------------------------------
@@ -74,34 +72,34 @@ module ax7020_bench_top (
     logic        rsp_from_mmio_r;
     logic [31:0] led_reg, seg_reg, cnt_reg;
 
+    logic dram0_we, dram1_we;
+    assign dram0_we = dbus_req_valid && is_dram_req && !dram_bank && dbus_req_we;
+    assign dram1_we = dbus_req_valid && is_dram_req &&  dram_bank && dbus_req_we;
+
     always_ff @(posedge clk) begin
-        if (dbus_req_valid && is_dram_req && !dram_bank) begin
-            if (dbus_req_we && dbus_req_wstrb[0]) dram0_b0[dram_widx] <= dbus_req_wdata[7:0];
-            if (dbus_req_we && dbus_req_wstrb[1]) dram0_b1[dram_widx] <= dbus_req_wdata[15:8];
-            if (dbus_req_we && dbus_req_wstrb[2]) dram0_b2[dram_widx] <= dbus_req_wdata[23:16];
-            if (dbus_req_we && dbus_req_wstrb[3]) dram0_b3[dram_widx] <= dbus_req_wdata[31:24];
-            dram0_rdata_r <= {
-                dram0_b3[dram_widx],
-                dram0_b2[dram_widx],
-                dram0_b1[dram_widx],
-                dram0_b0[dram_widx]
-            };
-        end
+        if (dram0_we && dbus_req_wstrb[0]) dram0_b0[dram_widx] <= dbus_req_wdata[7:0];
+        if (dram0_we && dbus_req_wstrb[1]) dram0_b1[dram_widx] <= dbus_req_wdata[15:8];
+        if (dram0_we && dbus_req_wstrb[2]) dram0_b2[dram_widx] <= dbus_req_wdata[23:16];
+        if (dram0_we && dbus_req_wstrb[3]) dram0_b3[dram_widx] <= dbus_req_wdata[31:24];
+        dram0_rdata_r <= {
+            dram0_b3[dram_widx],
+            dram0_b2[dram_widx],
+            dram0_b1[dram_widx],
+            dram0_b0[dram_widx]
+        };
     end
 
     always_ff @(posedge clk) begin
-        if (dbus_req_valid && is_dram_req && dram_bank) begin
-            if (dbus_req_we && dbus_req_wstrb[0]) dram1_b0[dram_widx] <= dbus_req_wdata[7:0];
-            if (dbus_req_we && dbus_req_wstrb[1]) dram1_b1[dram_widx] <= dbus_req_wdata[15:8];
-            if (dbus_req_we && dbus_req_wstrb[2]) dram1_b2[dram_widx] <= dbus_req_wdata[23:16];
-            if (dbus_req_we && dbus_req_wstrb[3]) dram1_b3[dram_widx] <= dbus_req_wdata[31:24];
-            dram1_rdata_r <= {
-                dram1_b3[dram_widx],
-                dram1_b2[dram_widx],
-                dram1_b1[dram_widx],
-                dram1_b0[dram_widx]
-            };
-        end
+        if (dram1_we && dbus_req_wstrb[0]) dram1_b0[dram_widx] <= dbus_req_wdata[7:0];
+        if (dram1_we && dbus_req_wstrb[1]) dram1_b1[dram_widx] <= dbus_req_wdata[15:8];
+        if (dram1_we && dbus_req_wstrb[2]) dram1_b2[dram_widx] <= dbus_req_wdata[23:16];
+        if (dram1_we && dbus_req_wstrb[3]) dram1_b3[dram_widx] <= dbus_req_wdata[31:24];
+        dram1_rdata_r <= {
+            dram1_b3[dram_widx],
+            dram1_b2[dram_widx],
+            dram1_b1[dram_widx],
+            dram1_b0[dram_widx]
+        };
     end
 
     always_ff @(posedge clk) begin
