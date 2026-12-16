@@ -23,7 +23,7 @@ VERILATOR_FLAGS := --cc --exe --build -j 0 --sv -Wall -Wno-DECLFILENAME -Wno-UNU
 TESTS     := sum100 rv32i_full
 ISA       ?= rv32i
 
-.PHONY: all build sw test clean
+.PHONY: all build sw test test-official test-coremark test-65521 test-all clean
 
 all: test
 
@@ -45,8 +45,33 @@ test: sw build
 			--isa $(ISA) || exit 1; \
 	done
 	@echo "============================================================"
-	@echo "  ALL DIFFTEST REGRESSIONS PASSED!"
+	@echo "  ALL BASIC DIFFTEST REGRESSIONS PASSED!"
 	@echo "============================================================"
+
+test-official: build
+	python3 run_riscv_tests.py --suite rv32ui --isa $(ISA)
+
+test-coremark: build
+	@$(MAKE) -C $(SW_DIR)/coremark_port all ARCH=$(ISA) ITER=1
+	@spike --isa=$(ISA) -m0x80000000:0x200000 $(SW_DIR)/build/coremark_$(ISA)/coremark.elf
+	@$(DUT_BIN) --irom $(SW_DIR)/build/coremark_$(ISA)/coremark_irom.hex \
+	            --dram $(SW_DIR)/build/coremark_$(ISA)/coremark_dram.hex \
+	            --max-cycles 5000000
+
+test-65521: build
+	@mkdir -p $(SW_DIR)/build/bench_65521
+	@riscv-none-elf-gcc -march=$(ISA) -mabi=ilp32 -nostdlib -nostartfiles -ffreestanding -O0 \
+		-T $(SW_DIR)/common/link.ld $(SW_DIR)/tests/bench_65521/main.S -o $(SW_DIR)/build/bench_65521/bench_65521.elf
+	@riscv-none-elf-objcopy -O binary -j .text $(SW_DIR)/build/bench_65521/bench_65521.elf $(SW_DIR)/build/bench_65521/bench_65521_irom.bin
+	@riscv-none-elf-objcopy -O binary -j .data $(SW_DIR)/build/bench_65521/bench_65521.elf $(SW_DIR)/build/bench_65521/bench_65521_dram.bin
+	@python3 $(SW_DIR)/scripts/elf2mem.py --bin $(SW_DIR)/build/bench_65521/bench_65521_irom.bin --hex $(SW_DIR)/build/bench_65521/bench_65521_irom.hex --coe $(SW_DIR)/build/bench_65521/bench_65521_irom.coe --words 16384
+	@python3 $(SW_DIR)/scripts/elf2mem.py --bin $(SW_DIR)/build/bench_65521/bench_65521_dram.bin --hex $(SW_DIR)/build/bench_65521/bench_65521_dram.hex --coe $(SW_DIR)/build/bench_65521/bench_65521_dram.coe --words 65536
+	@spike --isa=$(ISA) -m0x80000000:0x200000 $(SW_DIR)/build/bench_65521/bench_65521.elf
+	@$(DUT_BIN) --irom $(SW_DIR)/build/bench_65521/bench_65521_irom.hex \
+	            --dram $(SW_DIR)/build/bench_65521/bench_65521_dram.hex \
+	            --max-cycles 5000000
+
+test-all: test test-official test-coremark test-65521
 
 clean:
 	rm -rf $(BUILD_DIR)

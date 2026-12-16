@@ -1,7 +1,8 @@
 # =============================================================================
-# Local Reference Materials (Do NOT commit to competition repo)
+# Local Reference Materials & External Benchmark Clones (Fetched via scripts)
 # =============================================================================
 /参考/
+sw/third_party/
 
 # =============================================================================
 # Vivado / Xilinx FPGA Build Artifacts
@@ -41,6 +42,7 @@ usage_statistics_webtalk.*
 *.gen/
 *.srcs/**/ip/**/*.xml
 NA/
+fpga/**/build_rpt/
 
 # =============================================================================
 # Verilator & RTL Simulation Artifacts
