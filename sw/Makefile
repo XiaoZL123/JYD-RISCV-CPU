@@ -4,12 +4,12 @@ CC       = $(PREFIX)gcc
 OBJCOPY  = $(PREFIX)objcopy
 OBJDUMP  = $(PREFIX)objdump
 
-ARCH    ?= rv32i
+ARCH    ?= rv32im
 ABI     ?= ilp32
 CFLAGS   = -march=$(ARCH) -mabi=$(ABI) -nostdlib -nostartfiles -ffreestanding -O0 -g
 LDFLAGS  = -T common/link.ld
 
-TESTS    = sum100 rv32i_full
+TESTS    = sum100 rv32i_full rv32im_full
 BUILD    = build
 
 .PHONY: all clean $(TESTS)

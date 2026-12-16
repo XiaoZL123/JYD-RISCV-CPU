@@ -48,6 +48,7 @@ module id_stage
         id_out.rs2_data  = rf_rdata2;
         id_out.branch_f3 = f3;
         id_out.alu_op    = ALU_ADD;
+        id_out.muldiv_op = MD_MUL;
         id_out.mem_size  = MEM_WORD;
         id_out.exc_valid = id_in.exc_valid;
         id_out.exc_code  = id_in.exc_code;
@@ -138,16 +139,22 @@ module id_stage
                 id_out.uses_rs1      = 1'b1;
                 id_out.uses_rs2      = 1'b1;
                 id_out.rd_we         = 1'b1;
-                unique case (f3)
-                    3'b000: id_out.alu_op = f7[5] ? ALU_SUB : ALU_ADD;
-                    3'b001: id_out.alu_op = ALU_SLL;
-                    3'b010: id_out.alu_op = ALU_SLT;
-                    3'b011: id_out.alu_op = ALU_SLTU;
-                    3'b100: id_out.alu_op = ALU_XOR;
-                    3'b101: id_out.alu_op = f7[5] ? ALU_SRA : ALU_SRL;
-                    3'b110: id_out.alu_op = ALU_OR;
-                    3'b111: id_out.alu_op = ALU_AND;
-                endcase
+                if (f7 == 7'b0000001) begin
+                    // RV32M Multiply / Divide extension
+                    id_out.is_muldiv = 1'b1;
+                    id_out.muldiv_op = muldiv_op_e'(f3);
+                end else begin
+                    unique case (f3)
+                        3'b000: id_out.alu_op = f7[5] ? ALU_SUB : ALU_ADD;
+                        3'b001: id_out.alu_op = ALU_SLL;
+                        3'b010: id_out.alu_op = ALU_SLT;
+                        3'b011: id_out.alu_op = ALU_SLTU;
+                        3'b100: id_out.alu_op = ALU_XOR;
+                        3'b101: id_out.alu_op = f7[5] ? ALU_SRA : ALU_SRL;
+                        3'b110: id_out.alu_op = ALU_OR;
+                        3'b111: id_out.alu_op = ALU_AND;
+                    endcase
+                end
             end
 
             default: begin

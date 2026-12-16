@@ -9,6 +9,7 @@ RTL_SRCS  := \
 	$(RTL_DIR)/jyd_pkg.sv \
 	$(RTL_DIR)/regfile.sv \
 	$(RTL_DIR)/alu.sv \
+	$(RTL_DIR)/mul_div.sv \
 	$(RTL_DIR)/id_stage.sv \
 	$(RTL_DIR)/ex_stage.sv \
 	$(RTL_DIR)/mem_stage.sv \
@@ -20,10 +21,10 @@ RTL_SRCS  := \
 VERILATOR_FLAGS := --cc --exe --build -j 0 --sv -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM \
                    --top-module jyd_core --Mdir $(BUILD_DIR) -o Vjyd_core
 
-TESTS     := sum100 rv32i_full
-ISA       ?= rv32i
+TESTS     := sum100 rv32i_full rv32im_full
+ISA       ?= rv32im
 
-.PHONY: all build sw test test-official test-coremark test-65521 test-all clean
+.PHONY: all build sw test test-official test-coremark test-65521 test-board test-all clean
 
 all: test
 
@@ -49,7 +50,7 @@ test: sw build
 	@echo "============================================================"
 
 test-official: build
-	python3 run_riscv_tests.py --suite rv32ui --isa $(ISA)
+	python3 run_riscv_tests.py --suite all --isa $(ISA)
 
 test-coremark: build
 	@$(MAKE) -C $(SW_DIR)/coremark_port all ARCH=$(ISA) ITER=1
@@ -71,7 +72,17 @@ test-65521: build
 	            --dram $(SW_DIR)/build/bench_65521/bench_65521_dram.hex \
 	            --max-cycles 5000000
 
-test-all: test test-official test-coremark test-65521
+test-board: build
+	@mkdir -p $(BUILD_DIR)/board_sim
+	verilator --cc --exe --build -j 0 --sv -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
+		--top-module ax7020_board_top --Mdir $(BUILD_DIR)/board_sim/obj -o Vax7020_board_top \
+		$(RTL_SRCS) $(ROOT)/rtl/periph/uart_tx.sv $(ROOT)/fpga/ax7020/ax7020_board_top.sv $(CURDIR)/tb_ax7020_board.cpp
+	@python3 -c "import pathlib; r=pathlib.Path('$(SW_DIR)/build/rv32im_full'); o=pathlib.Path('$(BUILD_DIR)/board_sim'); ir=[l.strip() for l in (r/'rv32im_full_irom.hex').read_text().splitlines() if l.strip()]; ir+=['00000013']*(16384-len(ir)); (o/'irom_init.hex').write_text('\n'.join(ir)+'\n'); dr=[l.strip() for l in (r/'rv32im_full_dram.hex').read_text().splitlines() if len(l.strip())==8]; b=[[],[],[],[]]; [(b[3].append(w[0:2]),b[2].append(w[2:4]),b[1].append(w[4:6]),b[0].append(w[6:8])) for w in dr]; [(o/f'dram_b{i}.hex').write_text('\n'.join(b[i]+['00']*(65536-len(b[i])))+'\n') for i in range(4)]"
+	@(cd $(BUILD_DIR)/board_sim && ./obj/Vax7020_board_top --max-cycles 350000 --expect-d1 0x51d7)
+	@python3 -c "import pathlib; r=pathlib.Path('$(SW_DIR)/build/coremark_rv32im'); o=pathlib.Path('$(BUILD_DIR)/board_sim'); ir=[l.strip() for l in (r/'coremark_irom.hex').read_text().splitlines() if l.strip()]; ir+=['00000013']*(16384-len(ir)); (o/'irom_init.hex').write_text('\n'.join(ir)+'\n'); dr=[l.strip() for l in (r/'coremark_dram.hex').read_text().splitlines() if len(l.strip())==8]; b=[[],[],[],[]]; [(b[3].append(w[0:2]),b[2].append(w[2:4]),b[1].append(w[4:6]),b[0].append(w[6:8])) for w in dr]; [(o/f'dram_b{i}.hex').write_text('\n'.join(b[i]+['00']*(65536-len(b[i])))+'\n') for i in range(4)]"
+	@(cd $(BUILD_DIR)/board_sim && ./obj/Vax7020_board_top --max-cycles 900000 --expect-d1 0)
+
+test-all: test test-official test-coremark test-65521 test-board
 
 clean:
 	rm -rf $(BUILD_DIR)

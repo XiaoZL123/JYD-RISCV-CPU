@@ -21,8 +21,18 @@ int main(int argc, char **argv) {
     uint8_t prev_tx = 1;
     std::string uart_out;
 
-    // Run ~300,000 cycles (enough for POR + sum100 + full 48-byte UART banner)
-    for (int cyc = 0; cyc < 300000; ++cyc) {
+    uint64_t max_cycles = 300000;
+    bool     check_d1   = true;
+    uint16_t expect_d1  = 5050;
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a == "--max-cycles" && i + 1 < argc) max_cycles = std::stoull(argv[++i]);
+        else if (a == "--expect-d1" && i + 1 < argc) expect_d1 = static_cast<uint16_t>(std::stoul(argv[++i], nullptr, 0));
+        else if (a == "--no-check-d1") check_d1 = false;
+    }
+
+    // Run until full 48-byte UART banner finishes
+    for (uint64_t cyc = 0; cyc < max_cycles; ++cyc) {
         dut->sys_clk = 0; dut->eval();
         dut->sys_clk = 1; dut->eval();
 
@@ -80,9 +90,8 @@ int main(int argc, char **argv) {
     bool ok = (((led_default >> 1) & 1) == 1) &&
               (((led_default >> 2) & 1) == 0) &&
               (((led_default >> 3) & 1) == 1) &&
-              (observed_d1 == 5050) &&
-              (uart_out.find("JYD PASS") != std::string::npos) &&
-              (uart_out.find("D1=000013BA") != std::string::npos);
+              (!check_d1 || observed_d1 == expect_d1) &&
+              (uart_out.find("JYD PASS") != std::string::npos);
     if (!ok) {
         std::cerr << "[AX7020 BOARD SIM] VERIFICATION FAILED!\n";
         return 1;

@@ -35,6 +35,17 @@ package jyd_pkg;
         ALU_PASS_B = 4'd10
     } alu_op_e;
 
+    typedef enum logic [2:0] {
+        MD_MUL    = 3'b000,
+        MD_MULH   = 3'b001,
+        MD_MULHSU = 3'b010,
+        MD_MULHU  = 3'b011,
+        MD_DIV    = 3'b100,
+        MD_DIVU   = 3'b101,
+        MD_REM    = 3'b110,
+        MD_REMU   = 3'b111
+    } muldiv_op_e;
+
     typedef enum logic [1:0] {
         MEM_BYTE = 2'b00,
         MEM_HALF = 2'b01,
@@ -72,6 +83,8 @@ package jyd_pkg;
         logic [31:0] rs2_data;
         logic [31:0] imm;
         alu_op_e     alu_op;
+        logic        is_muldiv;
+        muldiv_op_e  muldiv_op;
         logic        alu_src_a_pc;   // 1: PC (AUIPC), 0: rs1
         logic        alu_src_b_imm;  // 1: imm, 0: rs2
         logic        is_branch;

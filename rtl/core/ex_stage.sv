@@ -6,6 +6,9 @@
 module ex_stage
     import jyd_pkg::*;
 (
+    input  logic        clk,
+    input  logic        rst,
+
     input  id_ex_t      ex_in,
     input  fwd_sel_e    fwd_a,
     input  fwd_sel_e    fwd_b,
@@ -18,9 +21,6 @@ module ex_stage
     output logic [31:0] redirect_pc,
     output ex_mem_t     ex_out
 );
-
-    // Reserved for Phase 1 M-extension (mul_div) & Phase 2 FPU
-    assign ex_busy = 1'b0;
 
     // Forwarding muxes for rs1 and rs2
     logic [31:0] fwd_rs1, fwd_rs2;
@@ -37,6 +37,24 @@ module ex_stage
             default: fwd_rs2 = ex_in.rs2_data;
         endcase
     end
+
+    // RV32M Hardware Multiplier / Divider (drives ex_busy automatically)
+    logic        muldiv_busy;
+    logic [31:0] muldiv_res;
+
+    mul_div u_mul_div (
+        .clk       (clk),
+        .rst       (rst),
+        .req_valid (ex_in.valid && ex_in.is_muldiv),
+        .mem_ready (mem_ready),
+        .op        (ex_in.muldiv_op),
+        .op_a      (fwd_rs1),
+        .op_b      (fwd_rs2),
+        .busy      (muldiv_busy),
+        .result    (muldiv_res)
+    );
+
+    assign ex_busy = muldiv_busy;
 
     // ALU operand selection
     logic [31:0] alu_a, alu_b, alu_res;
@@ -71,7 +89,9 @@ module ex_stage
         ex_out.inst         = ex_in.inst;
         ex_out.rd           = ex_in.rd;
         ex_out.rd_we        = ex_in.rd_we;
-        ex_out.alu_result   = (ex_in.is_jal || ex_in.is_jalr) ? ex_in.pc_plus4 : alu_res;
+        ex_out.alu_result   = (ex_in.is_jal || ex_in.is_jalr) ? ex_in.pc_plus4 :
+                              ex_in.is_muldiv                 ? muldiv_res     :
+                                                                alu_res;
         ex_out.store_data   = fwd_rs2;
         ex_out.is_load      = ex_in.is_load;
         ex_out.is_store     = ex_in.is_store;

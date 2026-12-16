@@ -122,6 +122,8 @@ module jyd_core
     // Stage 3: EX (Execute & Branch Resolution)
     // -------------------------------------------------------------------------
     ex_stage u_ex (
+        .clk            (clk),
+        .rst            (rst),
         .ex_in          (id_ex_reg),
         .fwd_a          (fwd_a),
         .fwd_b          (fwd_b),

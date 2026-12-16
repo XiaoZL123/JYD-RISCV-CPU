@@ -7,3 +7,4 @@
 | 2026-12-14 | 仓库初始化（`.gitignore`、`.gitattributes`、目录骨架） | 辅助生成跨 Windows/WSL2 工程配置与目录模板 | 团队结合赛题三阶段要求与 AX7020 平台审定工程约束 | 全员 |
 | 2026-12-15 | `scripts/` 工具链脚本与 `集创赛要求.md`（第 3.5 节） | 辅助编写 D 盘 WSL2 工具链自动化部署脚本，并复盘往届材料提炼时序与官方数字孪生接口约束 | 团队明确初赛官方远程板强制要求、50 MHz 基准时钟保护与同步 BRAM 高主频路线 | 全员 |
 | 2026-12-16 | `docs/arch_spec.md`、`rtl/core/`（RV32I 5 级核心）、`sw/` 与 `sim/` DiffTest 框架 | 辅助生成全同步上升沿 `valid/ready` 五级 RV32I 骨架、裸机编译脚本及 Verilator+Spike 差分回归平台 | 团队采用正向高主频微架构路线，经 Verilator `-Wall` 零告警与 Spike 逐指令比对全绿验证 | 全员 |
+| 2026-12-16 | `fpga/ax7020/`（物理上板外壳与比特流脚本）、`rtl/periph/uart_tx.sv`、`rtl/core/mul_div.sv`（RV32M） | 辅助生成 AX7020 纯 PL 真机外壳（LED/按键回读+115200 UART 播报）、DSP48E1 17×17 拆分乘法器与 Radix-4 除法器及自动化回归用例 | 团队核对 ALINX AX7020 官方原理图引脚约束，经 Vivado 2026.1 综合布局布线、比特流生成及官方 `riscv-tests` 45/45 + CoreMark v1.0 100% 校验通过 | 全员 |

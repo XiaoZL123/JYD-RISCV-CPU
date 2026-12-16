@@ -6,7 +6,7 @@ set root_dir   [file normalize "$script_dir/../.."]
 set rpt_dir    "$script_dir/build_rpt"
 file mkdir $rpt_dir
 
-set_param general.maxThreads 1
+set_param general.maxThreads 4
 set_part xc7z020clg400-2
 
 # Provide a valid dummy init hex in current working dir if needed
@@ -23,6 +23,7 @@ read_verilog -sv [list \
     "$root_dir/rtl/core/jyd_pkg.sv" \
     "$root_dir/rtl/core/regfile.sv" \
     "$root_dir/rtl/core/alu.sv" \
+    "$root_dir/rtl/core/mul_div.sv" \
     "$root_dir/rtl/core/if_stage.sv" \
     "$root_dir/rtl/core/id_stage.sv" \
     "$root_dir/rtl/core/ex_stage.sv" \
