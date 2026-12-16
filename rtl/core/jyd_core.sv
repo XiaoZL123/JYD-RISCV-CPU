@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 // =============================================================================
-// JYD-RISCV-CPU Top-Level Pure Core (5-Stage Pipelined RV32I, High-Freq Ready)
+// JYD-RISCV-CPU Top-Level Pure Core (6-Stage High-Freq RV32IM: IF-ID-EX-MEM1-MEM2-WB)
 // Pure standard SystemVerilog — ZERO Vivado IP / board pin dependencies.
 // =============================================================================
 
@@ -38,23 +38,39 @@ module jyd_core
 );
 
     // Stage packets & inter-stage pipeline registers
-    if_id_t  if_out,  if_id_reg;
-    id_ex_t  id_out,  id_ex_reg;
-    ex_mem_t ex_out,  ex_mem_reg;
-    mem_wb_t mem_out, mem_wb_reg;
+    if_id_t     if_out,   if_id_reg;
+    id_ex_t     id_out,   id_ex_reg;
+    ex_mem1_t   ex_out,   ex_mem1_reg;
+    mem1_mem2_t mem1_out, mem1_mem2_reg;
+    mem2_wb_t   mem2_out, mem2_wb_reg;
 
     // Control & handshake signals
-    logic        wb_ready, mem_ready, ex_ready, id_ready;
-    logic        ex_busy, mem_busy, wb_busy;
-    logic        flush_id, flush_ex;
+    logic        wb_ready, mem2_ready, mem1_ready, ex_ready, id_ready;
+    logic        ex_busy, mem1_busy, mem2_busy;
+    logic        kill_ex, flush_id, flush_ex;
+    logic        redirect_sent_r;
     logic        redirect_valid;
     logic [31:0] redirect_pc;
-    fwd_sel_e    fwd_a, fwd_b;
+    fwd_sel_e    id_fwd_a, id_fwd_b_alu, id_fwd_b_store;
 
     // Register file wires
     logic [4:0]  rf_raddr1, rf_raddr2, rf_waddr;
     logic [31:0] rf_rdata1, rf_rdata2, rf_wdata;
     logic        rf_we;
+
+    // Registered redirect fired cleanly once from MEM1 stage
+    assign redirect_valid = ex_mem1_reg.valid && ex_mem1_reg.redirect_valid && !redirect_sent_r;
+    assign redirect_pc    = ex_mem1_reg.redirect_pc;
+
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            redirect_sent_r <= 1'b0;
+        end else if (mem1_ready) begin
+            redirect_sent_r <= 1'b0;
+        end else if (redirect_valid) begin
+            redirect_sent_r <= 1'b1;
+        end
+    end
 
     // -------------------------------------------------------------------------
     // Stage 1: IF (Instruction Fetch)
@@ -73,7 +89,6 @@ module jyd_core
         .ibus_rsp_rdata (ibus_rsp_rdata)
     );
 
-    // IF/ID pipeline register (sync reset on valid control bit)
     always_ff @(posedge clk) begin
         if (rst || flush_id) begin
             if_id_reg.valid <= 1'b0;
@@ -83,7 +98,7 @@ module jyd_core
     end
 
     // -------------------------------------------------------------------------
-    // Stage 2: ID (Decode & Register File Read)
+    // Stage 2: ID (Decode, Register Read & Pre-Computed EX Forwarding Selects)
     // -------------------------------------------------------------------------
     regfile u_regfile (
         .clk    (clk),
@@ -105,52 +120,82 @@ module jyd_core
         .id_out    (id_out)
     );
 
-    // ID/EX pipeline register
+    // ID/EX register: also shifts/captures pre-computed fwd selects if EX holds
+    // while downstream stages advance (exact under multi-cycle mul/div & D-Cache stalls)
     always_ff @(posedge clk) begin
-        if (rst) begin
+        if (rst || redirect_valid) begin
             id_ex_reg.valid <= 1'b0;
         end else if (ex_ready) begin
             if (flush_ex) begin
                 id_ex_reg.valid <= 1'b0;
             end else begin
-                id_ex_reg <= id_out;
+                id_ex_reg             <= id_out;
+                id_ex_reg.fwd_a       <= id_fwd_a;
+                id_ex_reg.fwd_b_alu   <= id_fwd_b_alu;
+                id_ex_reg.fwd_b_store <= id_fwd_b_store;
+            end
+        end else begin
+            // Track advancing downstream producers while EX instruction stays frozen
+            if ((id_ex_reg.fwd_a == FWD_WB) && wb_ready) begin
+                id_ex_reg.rs1_or_pc <= mem2_wb_reg.wb_data;
+                id_ex_reg.fwd_a     <= FWD_NONE;
+            end else if ((id_ex_reg.fwd_a == FWD_MEM2) && mem2_ready) begin
+                id_ex_reg.fwd_a     <= FWD_WB;
+            end else if ((id_ex_reg.fwd_a == FWD_MEM1) && mem1_ready) begin
+                id_ex_reg.fwd_a     <= FWD_MEM2;
+            end
+
+            if ((id_ex_reg.fwd_b_alu == FWD_WB) && wb_ready) begin
+                id_ex_reg.rs2_or_imm <= mem2_wb_reg.wb_data;
+                id_ex_reg.fwd_b_alu  <= FWD_NONE;
+            end else if ((id_ex_reg.fwd_b_alu == FWD_MEM2) && mem2_ready) begin
+                id_ex_reg.fwd_b_alu  <= FWD_WB;
+            end else if ((id_ex_reg.fwd_b_alu == FWD_MEM1) && mem1_ready) begin
+                id_ex_reg.fwd_b_alu  <= FWD_MEM2;
+            end
+
+            if ((id_ex_reg.fwd_b_store == FWD_WB) && wb_ready) begin
+                id_ex_reg.rs2_raw     <= mem2_wb_reg.wb_data;
+                id_ex_reg.fwd_b_store <= FWD_NONE;
+            end else if ((id_ex_reg.fwd_b_store == FWD_MEM2) && mem2_ready) begin
+                id_ex_reg.fwd_b_store <= FWD_WB;
+            end else if ((id_ex_reg.fwd_b_store == FWD_MEM1) && mem1_ready) begin
+                id_ex_reg.fwd_b_store <= FWD_MEM2;
             end
         end
     end
 
     // -------------------------------------------------------------------------
-    // Stage 3: EX (Execute & Branch Resolution)
+    // Stage 3: EX (Execute, RV32M Mul/Div & Branch Resolution)
     // -------------------------------------------------------------------------
     ex_stage u_ex (
-        .clk            (clk),
-        .rst            (rst),
-        .ex_in          (id_ex_reg),
-        .fwd_a          (fwd_a),
-        .fwd_b          (fwd_b),
-        .mem_fwd_data   (ex_mem_reg.alu_result),
-        .wb_fwd_data    (rf_wdata),
-        .mem_ready      (mem_ready),
-        .ex_busy        (ex_busy),
-        .redirect_valid (redirect_valid),
-        .redirect_pc    (redirect_pc),
-        .ex_out         (ex_out)
+        .clk           (clk),
+        .rst           (rst),
+        .ex_in         (id_ex_reg),
+        .kill_ex       (kill_ex),
+        .mem1_fwd_data (ex_mem1_reg.alu_result),
+        .mem2_fwd_data (mem1_mem2_reg.alu_result),
+        .wb_fwd_data   (mem2_wb_reg.wb_data),
+        .mem1_ready    (mem1_ready),
+        .ex_busy       (ex_busy),
+        .ex_out        (ex_out)
     );
 
-    // EX/MEM pipeline register
     always_ff @(posedge clk) begin
         if (rst) begin
-            ex_mem_reg.valid <= 1'b0;
-        end else if (mem_ready) begin
-            ex_mem_reg <= ex_out;
+            ex_mem1_reg.valid          <= 1'b0;
+            ex_mem1_reg.redirect_valid <= 1'b0;
+        end else if (mem1_ready) begin
+            ex_mem1_reg <= ex_out;
         end
     end
 
     // -------------------------------------------------------------------------
-    // Stage 4: MEM (Memory Request Launch)
+    // Stage 4: MEM1 (D-Bus Request Launch & Registered Redirect Dispatch)
     // -------------------------------------------------------------------------
-    mem_stage u_mem (
-        .mem_in         (ex_mem_reg),
-        .wb_ready       (wb_ready),
+    mem_stage u_mem1 (
+        .mem1_in        (ex_mem1_reg),
+        .mem2_ready     (mem2_ready),
         .dbus_req_valid (dbus_req_valid),
         .dbus_req_ready (dbus_req_ready),
         .dbus_req_we    (dbus_req_we),
@@ -158,27 +203,42 @@ module jyd_core
         .dbus_req_wdata (dbus_req_wdata),
         .dbus_req_wstrb (dbus_req_wstrb),
         .dbus_req_size  (dbus_req_size),
-        .mem_busy       (mem_busy),
-        .mem_out        (mem_out)
+        .mem1_busy      (mem1_busy),
+        .mem1_out       (mem1_out)
     );
 
-    // MEM/WB pipeline register
     always_ff @(posedge clk) begin
         if (rst) begin
-            mem_wb_reg.valid <= 1'b0;
-        end else if (wb_ready) begin
-            mem_wb_reg <= mem_out;
+            mem1_mem2_reg.valid <= 1'b0;
+        end else if (mem2_ready) begin
+            mem1_mem2_reg <= mem1_out;
         end
     end
 
     // -------------------------------------------------------------------------
-    // Stage 5: WB (Load Alignment, RegFile Writeback & DiffTest Commit)
+    // Stage 5: MEM2 (D-Bus Response Capture & Single-Shift Load Alignment)
+    // -------------------------------------------------------------------------
+    mem2_stage u_mem2 (
+        .mem2_in        (mem1_mem2_reg),
+        .dbus_rsp_valid (dbus_rsp_valid),
+        .dbus_rsp_rdata (dbus_rsp_rdata),
+        .mem2_busy      (mem2_busy),
+        .mem2_out       (mem2_out)
+    );
+
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            mem2_wb_reg.valid <= 1'b0;
+        end else if (wb_ready) begin
+            mem2_wb_reg <= mem2_out;
+        end
+    end
+
+    // -------------------------------------------------------------------------
+    // Stage 6: WB (Pure Registered RegFile Writeback & DiffTest Commit)
     // -------------------------------------------------------------------------
     wb_stage u_wb (
-        .wb_in           (mem_wb_reg),
-        .dbus_rsp_valid  (dbus_rsp_valid),
-        .dbus_rsp_rdata  (dbus_rsp_rdata),
-        .wb_busy         (wb_busy),
+        .wb_in           (mem2_wb_reg),
         .rf_we           (rf_we),
         .rf_waddr        (rf_waddr),
         .rf_wdata        (rf_wdata),
@@ -191,38 +251,43 @@ module jyd_core
     );
 
     // -------------------------------------------------------------------------
-    // Unified Hazard & Flow Controller
+    // Unified 6-Stage Hazard & Flow Controller
     // -------------------------------------------------------------------------
     hazard_ctrl u_hazard (
-        .id_valid       (if_id_reg.valid),
-        .ex_valid       (id_ex_reg.valid),
-        .mem_valid      (ex_mem_reg.valid),
-        .wb_valid       (mem_wb_reg.valid),
-        .ex_busy        (ex_busy),
-        .mem_busy       (mem_busy),
-        .wb_busy        (wb_busy),
-        .id_rs1         (id_out.rs1),
-        .id_rs2         (id_out.rs2),
-        .id_uses_rs1    (id_out.uses_rs1),
-        .id_uses_rs2    (id_out.uses_rs2),
-        .ex_rs1         (id_ex_reg.rs1),
-        .ex_rs2         (id_ex_reg.rs2),
-        .ex_rd          (id_ex_reg.rd),
-        .ex_is_load     (id_ex_reg.is_load),
-        .mem_rd         (ex_mem_reg.rd),
-        .mem_rd_we      (ex_mem_reg.rd_we),
-        .mem_is_load    (ex_mem_reg.is_load),
-        .wb_rd          (mem_wb_reg.rd),
-        .wb_rd_we       (mem_wb_reg.rd_we),
-        .redirect_valid (redirect_valid),
-        .wb_ready       (wb_ready),
-        .mem_ready      (mem_ready),
-        .ex_ready       (ex_ready),
-        .id_ready       (id_ready),
-        .flush_id       (flush_id),
-        .flush_ex       (flush_ex),
-        .fwd_a          (fwd_a),
-        .fwd_b          (fwd_b)
+        .id_valid         (if_id_reg.valid),
+        .ex_valid         (id_ex_reg.valid),
+        .mem1_valid       (ex_mem1_reg.valid),
+        .mem2_valid       (mem1_mem2_reg.valid),
+        .ex_busy          (ex_busy),
+        .mem1_busy        (mem1_busy),
+        .mem2_busy        (mem2_busy),
+        .id_rs1           (id_out.rs1),
+        .id_rs2           (id_out.rs2),
+        .id_uses_rs1      (id_out.uses_rs1),
+        .id_uses_rs2      (id_out.uses_rs2),
+        .id_alu_src_a_pc  (id_out.alu_src_a_pc),
+        .id_alu_src_b_imm (id_out.alu_src_b_imm),
+        .id_is_store      (id_out.is_store),
+        .ex_rd            (id_ex_reg.rd),
+        .ex_rd_we         (id_ex_reg.rd_we),
+        .ex_is_load       (id_ex_reg.is_load),
+        .mem1_rd          (ex_mem1_reg.rd),
+        .mem1_rd_we       (ex_mem1_reg.rd_we),
+        .mem1_is_load     (ex_mem1_reg.is_load),
+        .mem2_rd          (mem1_mem2_reg.rd),
+        .mem2_rd_we       (mem1_mem2_reg.rd_we),
+        .redirect_valid   (redirect_valid),
+        .wb_ready         (wb_ready),
+        .mem2_ready       (mem2_ready),
+        .mem1_ready       (mem1_ready),
+        .ex_ready         (ex_ready),
+        .id_ready         (id_ready),
+        .kill_ex          (kill_ex),
+        .flush_id         (flush_id),
+        .flush_ex         (flush_ex),
+        .id_fwd_a         (id_fwd_a),
+        .id_fwd_b_alu     (id_fwd_b_alu),
+        .id_fwd_b_store   (id_fwd_b_store)
     );
 
 endmodule

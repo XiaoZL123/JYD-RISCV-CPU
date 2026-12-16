@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 // =============================================================================
-// ID Stage — Full 37-Instruction RV32I Decoder & Immediate Generator
+// ID Stage — RV32IM Decoder, Pre-Computed Branch/JAL Target & Operand Pre-Folding
 // =============================================================================
 
 module id_stage
@@ -35,30 +35,35 @@ module id_stage
     assign imm_u = {inst[31:12], 12'd0};
     assign imm_j = {{11{inst[31]}}, inst[31], inst[19:12], inst[20], inst[30:21], 1'b0};
 
+    logic [31:0] pc_rel_imm, imm_sel;
+    assign pc_rel_imm = (opc == OPC_JAL) ? imm_j : imm_b;
+
     always_comb begin
-        id_out = '0;
-        id_out.valid     = id_in.valid;
-        id_out.pc        = id_in.pc;
-        id_out.pc_plus4  = id_in.pc + 32'd4;
-        id_out.inst      = inst;
-        id_out.rs1       = inst[19:15];
-        id_out.rs2       = inst[24:20];
-        id_out.rd        = inst[11:7];
-        id_out.rs1_data  = rf_rdata1;
-        id_out.rs2_data  = rf_rdata2;
-        id_out.branch_f3 = f3;
-        id_out.alu_op    = ALU_ADD;
-        id_out.muldiv_op = MD_MUL;
-        id_out.mem_size  = MEM_WORD;
-        id_out.exc_valid = id_in.exc_valid;
-        id_out.exc_code  = id_in.exc_code;
+        id_out  = '0;
+        imm_sel = 32'd0;
+
+        id_out.valid         = id_in.valid;
+        id_out.pc            = id_in.pc;
+        id_out.pc_plus4      = id_in.pc + 32'd4;
+        id_out.br_jal_target = id_in.pc + pc_rel_imm;
+        id_out.inst          = inst;
+        id_out.rs1           = inst[19:15];
+        id_out.rs2           = inst[24:20];
+        id_out.rd            = inst[11:7];
+        id_out.rs2_raw       = rf_rdata2;
+        id_out.branch_f3     = f3;
+        id_out.alu_op        = ALU_ADD;
+        id_out.muldiv_op     = MD_MUL;
+        id_out.mem_size      = MEM_WORD;
+        id_out.exc_valid     = id_in.exc_valid;
+        id_out.exc_code      = id_in.exc_code;
 
         unique case (opc)
             OPC_LUI: begin
                 id_out.rd_we         = 1'b1;
                 id_out.alu_op        = ALU_PASS_B;
                 id_out.alu_src_b_imm = 1'b1;
-                id_out.imm           = imm_u;
+                imm_sel              = imm_u;
             end
 
             OPC_AUIPC: begin
@@ -66,27 +71,29 @@ module id_stage
                 id_out.alu_op        = ALU_ADD;
                 id_out.alu_src_a_pc  = 1'b1;
                 id_out.alu_src_b_imm = 1'b1;
-                id_out.imm           = imm_u;
+                imm_sel              = imm_u;
             end
 
             OPC_JAL: begin
                 id_out.rd_we         = 1'b1;
                 id_out.is_jal        = 1'b1;
-                id_out.imm           = imm_j;
+                imm_sel              = imm_j;
             end
 
             OPC_JALR: begin
                 id_out.uses_rs1      = 1'b1;
                 id_out.rd_we         = 1'b1;
                 id_out.is_jalr       = 1'b1;
-                id_out.imm           = imm_i;
+                id_out.alu_op        = ALU_ADD;
+                id_out.alu_src_b_imm = 1'b1;
+                imm_sel              = imm_i;
             end
 
             OPC_BRANCH: begin
                 id_out.uses_rs1      = 1'b1;
                 id_out.uses_rs2      = 1'b1;
                 id_out.is_branch     = 1'b1;
-                id_out.imm           = imm_b;
+                imm_sel              = imm_b;
             end
 
             OPC_LOAD: begin
@@ -95,7 +102,7 @@ module id_stage
                 id_out.is_load       = 1'b1;
                 id_out.alu_op        = ALU_ADD;
                 id_out.alu_src_b_imm = 1'b1;
-                id_out.imm           = imm_i;
+                imm_sel              = imm_i;
                 id_out.mem_unsigned  = f3[2];
                 unique case (f3[1:0])
                     2'b00:   id_out.mem_size = MEM_BYTE;
@@ -110,7 +117,7 @@ module id_stage
                 id_out.is_store      = 1'b1;
                 id_out.alu_op        = ALU_ADD;
                 id_out.alu_src_b_imm = 1'b1;
-                id_out.imm           = imm_s;
+                imm_sel              = imm_s;
                 unique case (f3[1:0])
                     2'b00:   id_out.mem_size = MEM_BYTE;
                     2'b01:   id_out.mem_size = MEM_HALF;
@@ -122,7 +129,7 @@ module id_stage
                 id_out.uses_rs1      = 1'b1;
                 id_out.rd_we         = 1'b1;
                 id_out.alu_src_b_imm = 1'b1;
-                id_out.imm           = imm_i;
+                imm_sel              = imm_i;
                 unique case (f3)
                     3'b000: id_out.alu_op = ALU_ADD;
                     3'b010: id_out.alu_op = ALU_SLT;
@@ -140,7 +147,6 @@ module id_stage
                 id_out.uses_rs2      = 1'b1;
                 id_out.rd_we         = 1'b1;
                 if (f7 == 7'b0000001) begin
-                    // RV32M Multiply / Divide extension
                     id_out.is_muldiv = 1'b1;
                     id_out.muldiv_op = muldiv_op_e'(f3);
                 end else begin
@@ -158,10 +164,30 @@ module id_stage
             end
 
             default: begin
-                // FENCE / reserved ops act as NOP until Phase 2 Zicsr/Exception
                 id_out.rd_we = 1'b0;
             end
         endcase
+
+        // Pre-fold PC / immediate and pre-decode 1-bit ALU control flags for >200MHz EX
+        id_out.rs1_or_pc     = id_out.alu_src_a_pc  ? id_in.pc : rf_rdata1;
+        id_out.rs2_or_imm    = id_out.alu_src_b_imm ? imm_sel  : rf_rdata2;
+        id_out.alu_sub       = (id_out.alu_op == ALU_SUB);
+        id_out.alu_is_sra    = (id_out.alu_op == ALU_SRA);
+        id_out.is_slt        = !id_out.is_jal && !id_out.is_jalr && !id_out.is_muldiv &&
+                               ((id_out.alu_op == ALU_SLT) || (id_out.alu_op == ALU_SLTU));
+        id_out.is_slt_signed = (id_out.alu_op == ALU_SLT);
+
+        if (id_out.is_jal || id_out.is_jalr || id_out.is_muldiv) begin
+            id_out.ex_res_sel = EX_RES_FAST;
+        end else if ((id_out.alu_op == ALU_ADD) || (id_out.alu_op == ALU_SUB)) begin
+            id_out.ex_res_sel = EX_RES_ADD;
+        end else if (id_out.alu_op == ALU_SLL) begin
+            id_out.ex_res_sel = EX_RES_SLL;
+        end else if ((id_out.alu_op == ALU_SRL) || (id_out.alu_op == ALU_SRA)) begin
+            id_out.ex_res_sel = EX_RES_SRLA;
+        end else begin
+            id_out.ex_res_sel = EX_RES_FAST;
+        end
     end
 
 endmodule

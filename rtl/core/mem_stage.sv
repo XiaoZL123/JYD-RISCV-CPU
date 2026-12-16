@@ -1,13 +1,13 @@
 `timescale 1ns / 1ps
 // =============================================================================
-// MEM Stage — Registered D-Bus Request Launcher (Native 4-bit wstrb[3:0])
+// MEM1 Stage — Registered D-Bus Request Launcher (Native 4-bit wstrb[3:0])
 // =============================================================================
 
 module mem_stage
     import jyd_pkg::*;
 (
-    input  ex_mem_t     mem_in,
-    input  logic        wb_ready,
+    input  ex_mem1_t    mem1_in,
+    input  logic        mem2_ready,
 
     // D-Bus request channel (valid/ready handshake)
     output logic        dbus_req_valid,
@@ -18,57 +18,56 @@ module mem_stage
     output logic [3:0]  dbus_req_wstrb,
     output logic [1:0]  dbus_req_size,
 
-    output logic        mem_busy,
-    output mem_wb_t     mem_out
+    output logic        mem1_busy,
+    output mem1_mem2_t  mem1_out
 );
 
     logic       is_mem_op;
     logic [1:0] byte_off;
 
-    assign is_mem_op = mem_in.valid && (mem_in.is_load || mem_in.is_store);
-    assign byte_off  = mem_in.alu_result[1:0];
+    assign is_mem_op = mem1_in.valid && (mem1_in.is_load || mem1_in.is_store);
+    assign byte_off  = mem1_in.alu_result[1:0];
 
-    // Only issue D-Bus request when WB can accept the incoming response next cycle
-    assign dbus_req_valid = is_mem_op && wb_ready;
-    assign dbus_req_we    = mem_in.is_store;
-    assign dbus_req_addr  = mem_in.alu_result;
-    assign dbus_req_size  = mem_in.mem_size;
+    // Only issue D-Bus request when MEM2 can accept the incoming response next cycle
+    assign dbus_req_valid = is_mem_op && mem2_ready;
+    assign dbus_req_we    = mem1_in.is_store;
+    assign dbus_req_addr  = mem1_in.alu_result;
+    assign dbus_req_size  = mem1_in.mem_size;
 
     // Replicate byte/halfword across 32-bit lanes + generate native 4-bit write strobe
     always_comb begin
-        unique case (mem_in.mem_size)
+        unique case (mem1_in.mem_size)
             MEM_BYTE: begin
-                dbus_req_wdata = {4{mem_in.store_data[7:0]}};
+                dbus_req_wdata = {4{mem1_in.store_data[7:0]}};
                 dbus_req_wstrb = 4'b0001 << byte_off;
             end
             MEM_HALF: begin
-                dbus_req_wdata = {2{mem_in.store_data[15:0]}};
+                dbus_req_wdata = {2{mem1_in.store_data[15:0]}};
                 dbus_req_wstrb = byte_off[1] ? 4'b1100 : 4'b0011;
             end
             default: begin
-                dbus_req_wdata = mem_in.store_data;
+                dbus_req_wdata = mem1_in.store_data;
                 dbus_req_wstrb = 4'b1111;
             end
         endcase
     end
 
-    // Stall MEM if bus slave cannot accept request yet
-    assign mem_busy = is_mem_op && !dbus_req_ready;
+    assign mem1_busy = is_mem_op && !dbus_req_ready;
 
     always_comb begin
-        mem_out = '0;
-        mem_out.valid        = mem_in.valid && !mem_busy;
-        mem_out.pc           = mem_in.pc;
-        mem_out.inst         = mem_in.inst;
-        mem_out.rd           = mem_in.rd;
-        mem_out.rd_we        = mem_in.rd_we;
-        mem_out.alu_result   = mem_in.alu_result;
-        mem_out.byte_off     = byte_off;
-        mem_out.is_load      = mem_in.is_load;
-        mem_out.mem_size     = mem_in.mem_size;
-        mem_out.mem_unsigned = mem_in.mem_unsigned;
-        mem_out.exc_valid    = mem_in.exc_valid;
-        mem_out.exc_code     = mem_in.exc_code;
+        mem1_out = '0;
+        mem1_out.valid        = mem1_in.valid && !mem1_busy;
+        mem1_out.pc           = mem1_in.pc;
+        mem1_out.inst         = mem1_in.inst;
+        mem1_out.rd           = mem1_in.rd;
+        mem1_out.rd_we        = mem1_in.rd_we;
+        mem1_out.alu_result   = mem1_in.alu_result;
+        mem1_out.byte_off     = byte_off;
+        mem1_out.is_load      = mem1_in.is_load;
+        mem1_out.mem_size     = mem1_in.mem_size;
+        mem1_out.mem_unsigned = mem1_in.mem_unsigned;
+        mem1_out.exc_valid    = mem1_in.exc_valid;
+        mem1_out.exc_code     = mem1_in.exc_code;
     end
 
 endmodule

@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 // =============================================================================
-// EX Stage — Operand Forwarding, ALU, Branch/Jump Resolution, Multi-Cycle Hook
+// EX Stage — Registered-Select Pure-FF Forwarding, 3-Level Shifters & Fast Mux
 // =============================================================================
 
 module ex_stage
@@ -10,95 +10,132 @@ module ex_stage
     input  logic        rst,
 
     input  id_ex_t      ex_in,
-    input  fwd_sel_e    fwd_a,
-    input  fwd_sel_e    fwd_b,
-    input  logic [31:0] mem_fwd_data,
+    input  logic        kill_ex,
+    input  logic [31:0] mem1_fwd_data,
+    input  logic [31:0] mem2_fwd_data,
     input  logic [31:0] wb_fwd_data,
-    input  logic        mem_ready,
+    input  logic        mem1_ready,
 
     output logic        ex_busy,
-    output logic        redirect_valid,
-    output logic [31:0] redirect_pc,
-    output ex_mem_t     ex_out
+    output ex_mem1_t    ex_out
 );
 
-    // Forwarding muxes for rs1 and rs2
-    logic [31:0] fwd_rs1, fwd_rs2;
+    logic ex_eff_valid;
+    assign ex_eff_valid = ex_in.valid && !kill_ex;
+
+    // Single-level 4-to-1 muxes driven directly by PURE FF forwarding selects
+    logic [31:0] alu_a, alu_b, store_data;
     always_comb begin
-        unique case (fwd_a)
-            FWD_MEM: fwd_rs1 = mem_fwd_data;
-            FWD_WB:  fwd_rs1 = wb_fwd_data;
-            default: fwd_rs1 = ex_in.rs1_data;
+        unique case (ex_in.fwd_a)
+            FWD_MEM1: alu_a = mem1_fwd_data;
+            FWD_MEM2: alu_a = mem2_fwd_data;
+            FWD_WB:   alu_a = wb_fwd_data;
+            default:  alu_a = ex_in.rs1_or_pc;
         endcase
 
-        unique case (fwd_b)
-            FWD_MEM: fwd_rs2 = mem_fwd_data;
-            FWD_WB:  fwd_rs2 = wb_fwd_data;
-            default: fwd_rs2 = ex_in.rs2_data;
+        unique case (ex_in.fwd_b_alu)
+            FWD_MEM1: alu_b = mem1_fwd_data;
+            FWD_MEM2: alu_b = mem2_fwd_data;
+            FWD_WB:   alu_b = wb_fwd_data;
+            default:  alu_b = ex_in.rs2_or_imm;
+        endcase
+
+        unique case (ex_in.fwd_b_store)
+            FWD_MEM1: store_data = mem1_fwd_data;
+            FWD_MEM2: store_data = mem2_fwd_data;
+            FWD_WB:   store_data = wb_fwd_data;
+            default:  store_data = ex_in.rs2_raw;
         endcase
     end
 
-    // RV32M Hardware Multiplier / Divider (drives ex_busy automatically)
+    // RV32M Hardware Multiplier / Divider
     logic        muldiv_busy;
     logic [31:0] muldiv_res;
 
     mul_div u_mul_div (
         .clk       (clk),
         .rst       (rst),
-        .req_valid (ex_in.valid && ex_in.is_muldiv),
-        .mem_ready (mem_ready),
+        .req_valid (ex_eff_valid && ex_in.is_muldiv),
+        .mem_ready (mem1_ready),
         .op        (ex_in.muldiv_op),
-        .op_a      (fwd_rs1),
-        .op_b      (fwd_rs2),
+        .op_a      (alu_a),
+        .op_b      (alu_b),
         .busy      (muldiv_busy),
         .result    (muldiv_res)
     );
 
     assign ex_busy = muldiv_busy;
 
-    // ALU operand selection
-    logic [31:0] alu_a, alu_b, alu_res;
-    logic        branch_taken;
-
-    assign alu_a = ex_in.alu_src_a_pc  ? ex_in.pc  : fwd_rs1;
-    assign alu_b = ex_in.alu_src_b_imm ? ex_in.imm : fwd_rs2;
+    logic [31:0] add_sub_res, sll_res, srla_res, logic_res;
+    logic        slt_bit, branch_taken;
 
     alu u_alu (
-        .op           (ex_in.alu_op),
-        .a            (alu_a),
-        .b            (alu_b),
-        .result       (alu_res),
-        .branch_f3    (ex_in.branch_f3),
-        .branch_taken (branch_taken)
+        .op            (ex_in.alu_op),
+        .alu_sub       (ex_in.alu_sub),
+        .alu_is_sra    (ex_in.alu_is_sra),
+        .is_slt_signed (ex_in.is_slt_signed),
+        .a             (alu_a),
+        .b             (alu_b),
+        .add_sub_res   (add_sub_res),
+        .sll_res       (sll_res),
+        .srla_res      (srla_res),
+        .logic_res     (logic_res),
+        .slt_bit       (slt_bit),
+        .branch_f3     (ex_in.branch_f3),
+        .branch_taken  (branch_taken)
     );
 
-    // Branch / Jump target calculation
-    logic [31:0] jalr_target, br_jal_target;
-    assign jalr_target   = (fwd_rs1 + ex_in.imm) & 32'hFFFF_FFFE;
-    assign br_jal_target = ex_in.pc + ex_in.imm;
+    // Pre-mux all fast non-carry results in parallel with adder & shifters
+    logic [31:0] fast_res;
+    always_comb begin
+        if (ex_in.is_jal || ex_in.is_jalr) begin
+            fast_res = ex_in.pc_plus4;
+        end else if (ex_in.is_muldiv) begin
+            fast_res = muldiv_res;
+        end else begin
+            fast_res = logic_res; // 32'd0 for SLT/SLTU!
+        end
+    end
 
-    assign redirect_valid = ex_in.valid && !ex_busy && mem_ready &&
-                            (ex_in.is_jal || ex_in.is_jalr || (ex_in.is_branch && branch_taken));
-    assign redirect_pc    = ex_in.is_jalr ? jalr_target : br_jal_target;
+    // Final 4-to-1 output mux driven by pre-decoded FF ex_res_sel
+    logic [31:0] mux_res, final_ex_res;
+    always_comb begin
+        unique case (ex_in.ex_res_sel)
+            EX_RES_ADD:  mux_res = add_sub_res;
+            EX_RES_SLL:  mux_res = sll_res;
+            EX_RES_SRLA: mux_res = srla_res;
+            default:     mux_res = fast_res;
+        endcase
+        // Direct 1-LUT tap for SLT/SLTU bit 0 (eliminates comparator -> fast_res -> mux chain!)
+        final_ex_res    = mux_res;
+        final_ex_res[0] = ex_in.is_slt ? slt_bit : mux_res[0];
+    end
 
-    // Pack EX -> MEM output
+    // Direct tap of add_sub_res for JALR (alu_sub=0 for JALR)
+    logic [31:0] jalr_target, target_pc;
+    logic        take_redirect;
+
+    assign jalr_target   = {add_sub_res[31:1], 1'b0};
+    assign target_pc     = ex_in.is_jalr ? jalr_target : ex_in.br_jal_target;
+    assign take_redirect = ex_in.is_jal || ex_in.is_jalr || (ex_in.is_branch && branch_taken);
+
     always_comb begin
         ex_out = '0;
-        ex_out.valid        = ex_in.valid && !ex_busy;
-        ex_out.pc           = ex_in.pc;
-        ex_out.inst         = ex_in.inst;
-        ex_out.rd           = ex_in.rd;
-        ex_out.rd_we        = ex_in.rd_we;
-        ex_out.alu_result   = (ex_in.is_jal || ex_in.is_jalr) ? ex_in.pc_plus4 :
-                              ex_in.is_muldiv                 ? muldiv_res     :
-                                                                alu_res;
-        ex_out.store_data   = fwd_rs2;
-        ex_out.is_load      = ex_in.is_load;
-        ex_out.is_store     = ex_in.is_store;
-        ex_out.mem_size     = ex_in.mem_size;
-        ex_out.mem_unsigned = ex_in.mem_unsigned;
-        ex_out.exc_valid    = ex_in.exc_valid;
-        ex_out.exc_code     = ex_in.exc_code;
+        ex_out.valid          = ex_eff_valid && !ex_busy;
+        ex_out.pc             = ex_in.pc;
+        ex_out.inst           = ex_in.inst;
+        ex_out.rd             = ex_in.rd;
+        ex_out.rd_we          = ex_in.rd_we;
+        ex_out.alu_result     = final_ex_res;
+        ex_out.store_data     = store_data;
+        ex_out.is_load        = ex_in.is_load;
+        ex_out.is_store       = ex_in.is_store;
+        ex_out.mem_size       = ex_in.mem_size;
+        ex_out.mem_unsigned   = ex_in.mem_unsigned;
+        ex_out.redirect_valid = ex_eff_valid && !ex_busy && take_redirect;
+        ex_out.redirect_pc    = target_pc;
+        ex_out.exc_valid      = ex_in.exc_valid;
+        ex_out.exc_code       = ex_in.exc_code;
     end
 
 endmodule

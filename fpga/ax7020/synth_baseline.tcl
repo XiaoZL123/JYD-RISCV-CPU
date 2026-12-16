@@ -28,6 +28,7 @@ read_verilog -sv [list \
     "$root_dir/rtl/core/id_stage.sv" \
     "$root_dir/rtl/core/ex_stage.sv" \
     "$root_dir/rtl/core/mem_stage.sv" \
+    "$root_dir/rtl/core/mem2_stage.sv" \
     "$root_dir/rtl/core/wb_stage.sv" \
     "$root_dir/rtl/core/hazard_ctrl.sv" \
     "$root_dir/rtl/core/jyd_core.sv" \
@@ -39,9 +40,11 @@ read_xdc "$script_dir/ax7020_timing.xdc"
 synth_design -top ax7020_bench_top -part xc7z020clg400-2 -mode out_of_context -include_dirs [list $rpt_dir]
 opt_design
 place_design
+phys_opt_design
 route_design
+phys_opt_design
 
-report_timing_summary -delay_type max -max_paths 5 -file "$rpt_dir/timing_summary.rpt"
+report_timing_summary -delay_type max -max_paths 15 -file "$rpt_dir/timing_summary.rpt"
 report_utilization -file "$rpt_dir/utilization.rpt"
 
 set wns [get_property SLACK [get_timing_paths -max_paths 1 -setup]]

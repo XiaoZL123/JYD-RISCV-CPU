@@ -13,6 +13,7 @@ RTL_SRCS  := \
 	$(RTL_DIR)/id_stage.sv \
 	$(RTL_DIR)/ex_stage.sv \
 	$(RTL_DIR)/mem_stage.sv \
+	$(RTL_DIR)/mem2_stage.sv \
 	$(RTL_DIR)/wb_stage.sv \
 	$(RTL_DIR)/if_stage.sv \
 	$(RTL_DIR)/hazard_ctrl.sv \
@@ -77,9 +78,9 @@ test-board: build
 	verilator --cc --exe --build -j 0 --sv -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
 		--top-module ax7020_board_top --Mdir $(BUILD_DIR)/board_sim/obj -o Vax7020_board_top \
 		$(RTL_SRCS) $(ROOT)/rtl/periph/uart_tx.sv $(ROOT)/fpga/ax7020/ax7020_board_top.sv $(CURDIR)/tb_ax7020_board.cpp
-	@python3 -c "import pathlib; r=pathlib.Path('$(SW_DIR)/build/rv32im_full'); o=pathlib.Path('$(BUILD_DIR)/board_sim'); ir=[l.strip() for l in (r/'rv32im_full_irom.hex').read_text().splitlines() if l.strip()]; ir+=['00000013']*(16384-len(ir)); (o/'irom_init.hex').write_text('\n'.join(ir)+'\n'); dr=[l.strip() for l in (r/'rv32im_full_dram.hex').read_text().splitlines() if len(l.strip())==8]; b=[[],[],[],[]]; [(b[3].append(w[0:2]),b[2].append(w[2:4]),b[1].append(w[4:6]),b[0].append(w[6:8])) for w in dr]; [(o/f'dram_b{i}.hex').write_text('\n'.join(b[i]+['00']*(65536-len(b[i])))+'\n') for i in range(4)]"
+	@python3 -c "import pathlib; r=pathlib.Path('$(SW_DIR)/build/rv32im_full'); o=pathlib.Path('$(BUILD_DIR)/board_sim'); ir=[l.strip() for l in (r/'rv32im_full_irom.hex').read_text().splitlines() if l.strip()]; ir+=['00000013']*(16384-len(ir)); (o/'irom_init.hex').write_text('\n'.join(ir)+'\n'); dr=[l.strip() for l in (r/'rv32im_full_dram.hex').read_text().splitlines() if len(l.strip())==8]; dr+=['00000000']*(65536-len(dr)); [(o/f'dram{bk}_b{i}.hex').write_text('\n'.join([w[6-2*i:8-2*i] for w in dr[bk*32768:(bk+1)*32768]])+'\n') for bk in range(2) for i in range(4)]"
 	@(cd $(BUILD_DIR)/board_sim && ./obj/Vax7020_board_top --max-cycles 350000 --expect-d1 0x51d7)
-	@python3 -c "import pathlib; r=pathlib.Path('$(SW_DIR)/build/coremark_rv32im'); o=pathlib.Path('$(BUILD_DIR)/board_sim'); ir=[l.strip() for l in (r/'coremark_irom.hex').read_text().splitlines() if l.strip()]; ir+=['00000013']*(16384-len(ir)); (o/'irom_init.hex').write_text('\n'.join(ir)+'\n'); dr=[l.strip() for l in (r/'coremark_dram.hex').read_text().splitlines() if len(l.strip())==8]; b=[[],[],[],[]]; [(b[3].append(w[0:2]),b[2].append(w[2:4]),b[1].append(w[4:6]),b[0].append(w[6:8])) for w in dr]; [(o/f'dram_b{i}.hex').write_text('\n'.join(b[i]+['00']*(65536-len(b[i])))+'\n') for i in range(4)]"
+	@python3 -c "import pathlib; r=pathlib.Path('$(SW_DIR)/build/coremark_rv32im'); o=pathlib.Path('$(BUILD_DIR)/board_sim'); ir=[l.strip() for l in (r/'coremark_irom.hex').read_text().splitlines() if l.strip()]; ir+=['00000013']*(16384-len(ir)); (o/'irom_init.hex').write_text('\n'.join(ir)+'\n'); dr=[l.strip() for l in (r/'coremark_dram.hex').read_text().splitlines() if len(l.strip())==8]; dr+=['00000000']*(65536-len(dr)); [(o/f'dram{bk}_b{i}.hex').write_text('\n'.join([w[6-2*i:8-2*i] for w in dr[bk*32768:(bk+1)*32768]])+'\n') for bk in range(2) for i in range(4)]"
 	@(cd $(BUILD_DIR)/board_sim && ./obj/Vax7020_board_top --max-cycles 900000 --expect-d1 0)
 
 test-all: test test-official test-coremark test-65521 test-board
