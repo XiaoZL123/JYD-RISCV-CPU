@@ -24,6 +24,7 @@ read_verilog -sv [list \
     "$root_dir/rtl/core/regfile.sv" \
     "$root_dir/rtl/core/alu.sv" \
     "$root_dir/rtl/core/mul_div.sv" \
+    "$root_dir/rtl/core/bpu.sv" \
     "$root_dir/rtl/core/if_stage.sv" \
     "$root_dir/rtl/core/id_stage.sv" \
     "$root_dir/rtl/core/ex_stage.sv" \
@@ -39,10 +40,15 @@ read_xdc "$script_dir/ax7020_timing.xdc"
 # Out-of-context mode avoids 66-pin IOB placement skew while measuring true internal Fmax
 synth_design -top ax7020_bench_top -part xc7z020clg400-2 -mode out_of_context -include_dirs [list $rpt_dir]
 opt_design
-place_design
-phys_opt_design
-route_design
-phys_opt_design
+place_design -directive ExtraTimingOpt
+phys_opt_design -directive AggressiveExplore
+route_design -directive Explore
+# Avoid Vivado 2026.1 multithreaded post-route phys_opt crash when WNS < 0
+set pre_wns [get_property SLACK [get_timing_paths -max_paths 1 -setup]]
+if {$pre_wns < 0.0} {
+    set_param general.maxThreads 1
+    phys_opt_design -directive AggressiveExplore
+}
 
 report_timing_summary -delay_type max -max_paths 15 -file "$rpt_dir/timing_summary.rpt"
 report_utilization -file "$rpt_dir/utilization.rpt"

@@ -15,6 +15,7 @@ RTL_SRCS  := \
 	$(RTL_DIR)/mem_stage.sv \
 	$(RTL_DIR)/mem2_stage.sv \
 	$(RTL_DIR)/wb_stage.sv \
+	$(RTL_DIR)/bpu.sv \
 	$(RTL_DIR)/if_stage.sv \
 	$(RTL_DIR)/hazard_ctrl.sv \
 	$(RTL_DIR)/jyd_core.sv

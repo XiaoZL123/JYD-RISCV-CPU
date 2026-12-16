@@ -116,6 +116,7 @@ set rtl_files [list \
     "$root_dir/rtl/core/jyd_pkg.sv" \
     "$root_dir/rtl/core/regfile.sv" \
     "$root_dir/rtl/core/alu.sv" \
+    "$root_dir/rtl/core/bpu.sv" \
     "$root_dir/rtl/core/if_stage.sv" \
     "$root_dir/rtl/core/id_stage.sv" \
     "$root_dir/rtl/core/ex_stage.sv" \
@@ -144,7 +145,11 @@ if {$use_pll_200m == 1} {
     place_design -directive ExtraTimingOpt
     phys_opt_design -directive AggressiveExplore
     route_design -directive Explore
-    phys_opt_design -directive AggressiveExplore
+    set pre_wns [get_property SLACK [get_timing_paths -max_paths 1 -setup]]
+    if {$pre_wns < 0.0} {
+        set_param general.maxThreads 1
+        phys_opt_design -directive AggressiveExplore
+    }
 } else {
     place_design
     route_design

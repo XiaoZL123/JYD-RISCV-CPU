@@ -34,6 +34,7 @@ webtalk*
 usage_statistics_webtalk.*
 clockInfo.txt
 tight_setup_hold_pins.txt
+hs_err_pid*
 
 # Vivado generated project subdirectories (prefer Tcl-based / source-only Git tracking)
 *.cache/

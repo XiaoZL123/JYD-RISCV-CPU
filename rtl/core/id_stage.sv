@@ -55,6 +55,8 @@ module id_stage
         id_out.alu_op        = ALU_ADD;
         id_out.muldiv_op     = MD_MUL;
         id_out.mem_size      = MEM_WORD;
+        id_out.pred          = id_in.pred;
+        id_out.pred_match_bj = (id_in.pred.target == id_out.br_jal_target[31:2]);
         id_out.exc_valid     = id_in.exc_valid;
         id_out.exc_code      = id_in.exc_code;
 
@@ -167,6 +169,13 @@ module id_stage
                 id_out.rd_we = 1'b0;
             end
         endcase
+
+        // Pre-decode CALL / RET hints & zero-offset JALR fast check (cuts adder->eq chain!)
+        id_out.is_call       = (id_out.is_jal || id_out.is_jalr) &&
+                               ((id_out.rd == 5'd1) || (id_out.rd == 5'd5));
+        id_out.is_ret        = id_out.is_jalr && (id_out.rd == 5'd0) &&
+                               ((id_out.rs1 == 5'd1) || (id_out.rs1 == 5'd5));
+        id_out.jalr_imm_zero = (inst[31:20] == 12'd0);
 
         // Pre-fold PC / immediate and pre-decode 1-bit ALU control flags for >200MHz EX
         id_out.rs1_or_pc     = id_out.alu_src_a_pc  ? id_in.pc : rf_rdata1;

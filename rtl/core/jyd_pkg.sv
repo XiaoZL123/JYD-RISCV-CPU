@@ -2,12 +2,19 @@
 // =============================================================================
 // JYD-RISCV-CPU Shared Package (Pure Standard SystemVerilog)
 // 6-Stage High-Frequency Pipeline: IF -> ID -> EX -> MEM1 -> MEM2 -> WB
+// With 200MHz-Safe BTB + 2-bit GShare BHT + 8-Entry RAS Branch Prediction
 // =============================================================================
 
 package jyd_pkg;
 
     localparam logic [31:0] RESET_PC = 32'h8000_0000;
     localparam logic [31:0] INST_NOP = 32'h0000_0013; // addi x0, x0, 0
+
+    // Branch Predictor Parameters (zero-bubble single-level RAM64M, >200MHz safe)
+    localparam int BTB_IDX_W = 6;   // 64-entry BTB (single-level RAM64M, zero bank mux!)
+    localparam int BTB_TAG_W = 16;  // 16-bit PC tag [23:8] (16 MB alias-free code window)
+    localparam int BHT_IDX_W = 8;   // 256-entry 2-bit GShare PHT (RAM256X1D)
+    localparam int RAS_DEPTH = 8;   // 8-entry Pure-FF Shift-Register RAS
 
     // RV32I Base Opcodes (bits [6:0])
     localparam logic [6:0] OPC_LUI    = 7'b0110111;
@@ -67,11 +74,43 @@ package jyd_pkg;
         FWD_WB   = 2'b11
     } fwd_sel_e;
 
+    typedef enum logic [1:0] {
+        BTB_BR   = 2'b00, // Conditional branch (direction from GShare BHT)
+        BTB_JUMP = 2'b01, // Unconditional JAL/JALR (always taken -> BTB target)
+        BTB_CALL = 2'b10, // Unconditional CALL (always taken + push RAS)
+        BTB_RET  = 2'b11  // Unconditional RET  (always taken + pop RAS target)
+    } btb_type_e;
+
+    // Prediction metadata carried down pipeline for fast verification & update
+    typedef struct packed {
+        logic                 taken;
+        logic [29:0]          target;     // Word-aligned target PC [31:2]
+        logic                 bht_valid;  // 0 if fetched on redirect cycle (no BHT lookup)
+        logic [1:0]           bht_cnt;    // 2-bit counter snapshot read in IF
+        logic [BHT_IDX_W-1:0] ghr;        // GHR snapshot used to index GShare in IF
+    } bpu_pred_t;
+
+    // Registered BPU training packet (latched into EX/MEM1 -> pure-FF update)
+    typedef struct packed {
+        logic                 valid;        // Control inst or false-positive BTB hit
+        logic                 is_ctrl;      // True if BRANCH / JAL / JALR
+        logic                 is_branch;    // True if conditional BRANCH
+        logic                 actual_taken; // True branch/jump direction
+        logic                 pred_taken;   // What IF predicted
+        btb_type_e            btype;        // BTB entry type (BR/JUMP/CALL/RET)
+        logic                 bht_valid;
+        logic [1:0]           bht_cnt;
+        logic [BHT_IDX_W-1:0] ghr;
+        logic [29:0]          target;       // Actual taken target [31:2]
+        logic [29:0]          pc_plus4;     // Return address [31:2] for CALL push
+    } bpu_upd_t;
+
     // IF -> ID stage packet
     typedef struct packed {
         logic        valid;
         logic [31:0] pc;
         logic [31:0] inst;
+        bpu_pred_t   pred;
         logic        exc_valid;
         logic [3:0]  exc_code;
     } if_id_t;
@@ -109,6 +148,11 @@ package jyd_pkg;
         logic [2:0]  branch_f3;
         logic        is_jal;
         logic        is_jalr;
+        logic        is_call;        // Pre-decoded CALL hint for RAS
+        logic        is_ret;         // Pre-decoded RET hint for RAS
+        logic        jalr_imm_zero;  // 1 when JALR imm_i==0 (enables parallel alu_a==pred check!)
+        bpu_pred_t   pred;           // IF prediction metadata
+        logic        pred_match_bj;  // Pre-computed (pred.target == br_jal_target[31:2]) in ID
         logic        is_load;
         logic        is_store;
         mem_size_e   mem_size;
@@ -117,7 +161,7 @@ package jyd_pkg;
         logic [3:0]  exc_code;
     } id_ex_t;
 
-    // EX -> MEM1 stage packet (carries registered redirect for >200MHz IF decoupling)
+    // EX -> MEM1 stage packet (carries registered redirect & BPU update for >200MHz IF decoupling)
     typedef struct packed {
         logic        valid;
         logic [31:0] pc;
@@ -131,7 +175,8 @@ package jyd_pkg;
         mem_size_e   mem_size;
         logic        mem_unsigned;
         logic        redirect_valid;
-        logic [31:0] redirect_pc;
+        logic        redirect_bit1;  // Preserves JALR target[1]; redirect_pc muxed in MEM1 from pure FFs!
+        bpu_upd_t    bpu_upd;
         logic        exc_valid;
         logic [3:0]  exc_code;
     } ex_mem1_t;

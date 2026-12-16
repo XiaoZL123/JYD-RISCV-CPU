@@ -48,45 +48,78 @@ module jyd_core
     logic        wb_ready, mem2_ready, mem1_ready, ex_ready, id_ready;
     logic        ex_busy, mem1_busy, mem2_busy;
     logic        kill_ex, flush_id, flush_ex;
-    logic        redirect_sent_r;
+    logic        mem1_ctrl_sent_r;
     logic        redirect_valid;
+    logic        bpu_upd_fire;
     logic [31:0] redirect_pc;
     fwd_sel_e    id_fwd_a, id_fwd_b_alu, id_fwd_b_store;
+
+    // BPU lookup / recovery wires
+    logic [BTB_IDX_W-1:0] bpu_lookup_btb_idx;
+    logic [BTB_TAG_W-1:0] bpu_lookup_btb_tag;
+    logic [BHT_IDX_W-1:0] bpu_lookup_bht_pc;
+    bpu_pred_t            bpu_pred;
+    logic [BHT_IDX_W-1:0] bpu_rec_ghr;
 
     // Register file wires
     logic [4:0]  rf_raddr1, rf_raddr2, rf_waddr;
     logic [31:0] rf_rdata1, rf_rdata2, rf_wdata;
     logic        rf_we;
 
-    // Registered redirect fired cleanly once from MEM1 stage
-    assign redirect_valid = ex_mem1_reg.valid && ex_mem1_reg.redirect_valid && !redirect_sent_r;
-    assign redirect_pc    = ex_mem1_reg.redirect_pc;
+    // Registered redirect & BPU training fired cleanly once from MEM1 stage
+    // Mux redirect_pc in MEM1 from pure FFs (cuts branch_taken -> 32-bit EX mux!)
+    assign redirect_valid = ex_mem1_reg.valid && ex_mem1_reg.redirect_valid && !mem1_ctrl_sent_r;
+    assign bpu_upd_fire   = ex_mem1_reg.valid && ex_mem1_reg.bpu_upd.valid  && !mem1_ctrl_sent_r;
+    assign redirect_pc    = ex_mem1_reg.bpu_upd.actual_taken
+                          ? {ex_mem1_reg.bpu_upd.target, ex_mem1_reg.redirect_bit1, 1'b0}
+                          : {ex_mem1_reg.bpu_upd.pc_plus4, 2'b00};
 
     always_ff @(posedge clk) begin
         if (rst) begin
-            redirect_sent_r <= 1'b0;
+            mem1_ctrl_sent_r <= 1'b0;
         end else if (mem1_ready) begin
-            redirect_sent_r <= 1'b0;
-        end else if (redirect_valid) begin
-            redirect_sent_r <= 1'b1;
+            mem1_ctrl_sent_r <= 1'b0;
+        end else if (redirect_valid || bpu_upd_fire) begin
+            mem1_ctrl_sent_r <= 1'b1;
         end
     end
+
+    // -------------------------------------------------------------------------
+    // Branch Prediction Unit (64-Entry RAM64M BTB + 256-Entry GShare BHT + 8-Entry FF RAS)
+    // -------------------------------------------------------------------------
+    bpu u_bpu (
+        .clk            (clk),
+        .rst            (rst),
+        .lookup_btb_idx (bpu_lookup_btb_idx),
+        .lookup_btb_tag (bpu_lookup_btb_tag),
+        .lookup_bht_pc  (bpu_lookup_bht_pc),
+        .pred_out       (bpu_pred),
+        .upd_fire       (bpu_upd_fire),
+        .upd_pc         (ex_mem1_reg.pc),
+        .upd_info       (ex_mem1_reg.bpu_upd),
+        .rec_ghr        (bpu_rec_ghr)
+    );
 
     // -------------------------------------------------------------------------
     // Stage 1: IF (Instruction Fetch)
     // -------------------------------------------------------------------------
     if_stage u_if (
-        .clk            (clk),
-        .rst            (rst),
-        .redirect_valid (redirect_valid),
-        .redirect_pc    (redirect_pc),
-        .id_ready       (id_ready),
-        .if_out         (if_out),
-        .ibus_req_valid (ibus_req_valid),
-        .ibus_req_ready (ibus_req_ready),
-        .ibus_req_addr  (ibus_req_addr),
-        .ibus_rsp_valid (ibus_rsp_valid),
-        .ibus_rsp_rdata (ibus_rsp_rdata)
+        .clk                (clk),
+        .rst                (rst),
+        .redirect_valid     (redirect_valid),
+        .redirect_pc        (redirect_pc),
+        .bpu_lookup_btb_idx (bpu_lookup_btb_idx),
+        .bpu_lookup_btb_tag (bpu_lookup_btb_tag),
+        .bpu_lookup_bht_pc  (bpu_lookup_bht_pc),
+        .bpu_pred_in        (bpu_pred),
+        .bpu_rec_ghr        (bpu_rec_ghr),
+        .id_ready           (id_ready),
+        .if_out             (if_out),
+        .ibus_req_valid     (ibus_req_valid),
+        .ibus_req_ready     (ibus_req_ready),
+        .ibus_req_addr      (ibus_req_addr),
+        .ibus_rsp_valid     (ibus_rsp_valid),
+        .ibus_rsp_rdata     (ibus_rsp_rdata)
     );
 
     always_ff @(posedge clk) begin
@@ -185,6 +218,7 @@ module jyd_core
         if (rst) begin
             ex_mem1_reg.valid          <= 1'b0;
             ex_mem1_reg.redirect_valid <= 1'b0;
+            ex_mem1_reg.bpu_upd.valid  <= 1'b0;
         end else if (mem1_ready) begin
             ex_mem1_reg <= ex_out;
         end

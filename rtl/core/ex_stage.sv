@@ -113,11 +113,25 @@ module ex_stage
 
     // Direct tap of add_sub_res for JALR (alu_sub=0 for JALR)
     logic [31:0] jalr_target, target_pc;
-    logic        take_redirect;
+    logic        is_ctrl, actual_taken, jalr_target_match, target_match, mispredict;
+    btb_type_e   ctrl_btype;
 
-    assign jalr_target   = {add_sub_res[31:1], 1'b0};
-    assign target_pc     = ex_in.is_jalr ? jalr_target : ex_in.br_jal_target;
-    assign take_redirect = ex_in.is_jal || ex_in.is_jalr || (ex_in.is_branch && branch_taken);
+    assign jalr_target       = {add_sub_res[31:1], 1'b0};
+    assign target_pc         = ex_in.is_jalr ? jalr_target : ex_in.br_jal_target;
+    assign is_ctrl           = ex_in.is_branch || ex_in.is_jal || ex_in.is_jalr;
+    assign actual_taken      = ex_in.is_jal || ex_in.is_jalr || (ex_in.is_branch && branch_taken);
+    // Parallel JALR target check (imm==0 covers 100% of ret & indirect calls, cuts 8x CARRY4!)
+    // Non-zero JALR imm conservatively falls back to exact redirect_pc = jalr_target.
+    assign jalr_target_match = ex_in.jalr_imm_zero && (alu_a[31:2] == ex_in.pred.target) && !alu_a[1];
+    assign target_match      = ex_in.is_jalr ? jalr_target_match : ex_in.pred_match_bj;
+    assign mispredict        = (actual_taken != ex_in.pred.taken) || (actual_taken && !target_match);
+
+    always_comb begin
+        if (ex_in.is_branch)     ctrl_btype = BTB_BR;
+        else if (ex_in.is_call)  ctrl_btype = BTB_CALL;
+        else if (ex_in.is_ret)   ctrl_btype = BTB_RET;
+        else                     ctrl_btype = BTB_JUMP;
+    end
 
     always_comb begin
         ex_out = '0;
@@ -132,8 +146,21 @@ module ex_stage
         ex_out.is_store       = ex_in.is_store;
         ex_out.mem_size       = ex_in.mem_size;
         ex_out.mem_unsigned   = ex_in.mem_unsigned;
-        ex_out.redirect_valid = ex_eff_valid && !ex_busy && take_redirect;
-        ex_out.redirect_pc    = target_pc;
+        ex_out.redirect_valid = ex_eff_valid && !ex_busy && mispredict;
+        ex_out.redirect_bit1  = target_pc[1];
+
+        ex_out.bpu_upd.valid        = ex_eff_valid && !ex_busy && (is_ctrl || ex_in.pred.taken);
+        ex_out.bpu_upd.is_ctrl      = is_ctrl;
+        ex_out.bpu_upd.is_branch    = ex_in.is_branch;
+        ex_out.bpu_upd.actual_taken = actual_taken;
+        ex_out.bpu_upd.pred_taken   = ex_in.pred.taken;
+        ex_out.bpu_upd.btype        = ctrl_btype;
+        ex_out.bpu_upd.bht_valid    = ex_in.pred.bht_valid;
+        ex_out.bpu_upd.bht_cnt      = ex_in.pred.bht_cnt;
+        ex_out.bpu_upd.ghr          = ex_in.pred.ghr;
+        ex_out.bpu_upd.target       = target_pc[31:2];
+        ex_out.bpu_upd.pc_plus4     = ex_in.pc_plus4[31:2];
+
         ex_out.exc_valid      = ex_in.exc_valid;
         ex_out.exc_code       = ex_in.exc_code;
     end
