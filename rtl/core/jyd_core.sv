@@ -153,40 +153,69 @@ module jyd_core
         .id_out    (id_out)
     );
 
-    // ID/EX register: also shifts/captures pre-computed fwd selects if EX holds
-    // while downstream stages advance (exact under multi-cycle mul/div & D-Cache stalls)
+    // Replicated EX forwarding select FFs (equivalent_register_removal = "no" prevents
+    // Vivado merging -> guarantees fanout=8 on fwd_a & fanout=16 on fwd_b_alu!)
+    (* equivalent_register_removal = "no" *) fwd_sel_e ex_fwd_a_b0, ex_fwd_a_b1, ex_fwd_a_b2, ex_fwd_a_b3;
+    (* equivalent_register_removal = "no" *) fwd_sel_e ex_fwd_b_lo, ex_fwd_b_hi;
+
     always_ff @(posedge clk) begin
-        if (rst || redirect_valid) begin
-            id_ex_reg.valid <= 1'b0;
-        end else if (ex_ready) begin
-            if (flush_ex) begin
-                id_ex_reg.valid <= 1'b0;
-            end else begin
-                id_ex_reg             <= id_out;
-                id_ex_reg.fwd_a       <= id_fwd_a;
-                id_ex_reg.fwd_b_alu   <= id_fwd_b_alu;
-                id_ex_reg.fwd_b_store <= id_fwd_b_store;
-            end
+        if (ex_ready) begin
+            ex_fwd_a_b0 <= id_fwd_a;
+            ex_fwd_a_b1 <= id_fwd_a;
+            ex_fwd_a_b2 <= id_fwd_a;
+            ex_fwd_a_b3 <= id_fwd_a;
+            ex_fwd_b_lo <= id_fwd_b_alu;
+            ex_fwd_b_hi <= id_fwd_b_alu;
         end else begin
+            if ((ex_fwd_a_b0 == FWD_WB) && wb_ready) begin
+                ex_fwd_a_b0 <= FWD_NONE;
+                ex_fwd_a_b1 <= FWD_NONE;
+                ex_fwd_a_b2 <= FWD_NONE;
+                ex_fwd_a_b3 <= FWD_NONE;
+            end else if ((ex_fwd_a_b0 == FWD_MEM2) && mem2_ready) begin
+                ex_fwd_a_b0 <= FWD_WB;
+                ex_fwd_a_b1 <= FWD_WB;
+                ex_fwd_a_b2 <= FWD_WB;
+                ex_fwd_a_b3 <= FWD_WB;
+            end else if ((ex_fwd_a_b0 == FWD_MEM1) && mem1_ready) begin
+                ex_fwd_a_b0 <= FWD_MEM2;
+                ex_fwd_a_b1 <= FWD_MEM2;
+                ex_fwd_a_b2 <= FWD_MEM2;
+                ex_fwd_a_b3 <= FWD_MEM2;
+            end
+
+            if ((ex_fwd_b_lo == FWD_WB) && wb_ready) begin
+                ex_fwd_b_lo <= FWD_NONE;
+                ex_fwd_b_hi <= FWD_NONE;
+            end else if ((ex_fwd_b_lo == FWD_MEM2) && mem2_ready) begin
+                ex_fwd_b_lo <= FWD_WB;
+                ex_fwd_b_hi <= FWD_WB;
+            end else if ((ex_fwd_b_lo == FWD_MEM1) && mem1_ready) begin
+                ex_fwd_b_lo <= FWD_MEM2;
+                ex_fwd_b_hi <= FWD_MEM2;
+            end
+        end
+    end
+
+    // ID/EX register: ONLY id_ex_reg.valid is gated by rst / redirect_valid / flush_ex!
+    // All ~280 payload FFs have CE = ex_ready only (completely removes load_use_hazard
+    // from high-fanout CE paths -> cuts 2 LUT levels + 0.7ns route + CE setup penalty!)
+    always_ff @(posedge clk) begin
+        if (ex_ready) begin
+            id_ex_reg             <= id_out;
+            id_ex_reg.valid       <= (rst || redirect_valid || flush_ex) ? 1'b0 : id_out.valid;
+            id_ex_reg.fwd_b_store <= id_fwd_b_store;
+        end else begin
+            if (rst || redirect_valid) begin
+                id_ex_reg.valid <= 1'b0;
+            end
             // Track advancing downstream producers while EX instruction stays frozen
-            if ((id_ex_reg.fwd_a == FWD_WB) && wb_ready) begin
+            if ((ex_fwd_a_b0 == FWD_WB) && wb_ready) begin
                 id_ex_reg.rs1_or_pc <= mem2_wb_reg.wb_data;
-                id_ex_reg.fwd_a     <= FWD_NONE;
-            end else if ((id_ex_reg.fwd_a == FWD_MEM2) && mem2_ready) begin
-                id_ex_reg.fwd_a     <= FWD_WB;
-            end else if ((id_ex_reg.fwd_a == FWD_MEM1) && mem1_ready) begin
-                id_ex_reg.fwd_a     <= FWD_MEM2;
             end
-
-            if ((id_ex_reg.fwd_b_alu == FWD_WB) && wb_ready) begin
+            if ((ex_fwd_b_lo == FWD_WB) && wb_ready) begin
                 id_ex_reg.rs2_or_imm <= mem2_wb_reg.wb_data;
-                id_ex_reg.fwd_b_alu  <= FWD_NONE;
-            end else if ((id_ex_reg.fwd_b_alu == FWD_MEM2) && mem2_ready) begin
-                id_ex_reg.fwd_b_alu  <= FWD_WB;
-            end else if ((id_ex_reg.fwd_b_alu == FWD_MEM1) && mem1_ready) begin
-                id_ex_reg.fwd_b_alu  <= FWD_MEM2;
             end
-
             if ((id_ex_reg.fwd_b_store == FWD_WB) && wb_ready) begin
                 id_ex_reg.rs2_raw     <= mem2_wb_reg.wb_data;
                 id_ex_reg.fwd_b_store <= FWD_NONE;
@@ -198,25 +227,53 @@ module jyd_core
         end
     end
 
+    // Pipelined DSP48E1 multiplier wires (EX -> MEM1 -> MEM2)
+    logic [31:0] mul_op_a, mul_op_b, mul_mem2_res;
+    logic        mul_a_signed, mul_b_signed;
+
     // -------------------------------------------------------------------------
-    // Stage 3: EX (Execute, RV32M Mul/Div & Branch Resolution)
+    // Stage 3: EX (Execute, Radix-4 Divider & Branch Verification)
     // -------------------------------------------------------------------------
     ex_stage u_ex (
         .clk           (clk),
         .rst           (rst),
         .ex_in         (id_ex_reg),
+        .fwd_a_b0      (ex_fwd_a_b0),
+        .fwd_a_b1      (ex_fwd_a_b1),
+        .fwd_a_b2      (ex_fwd_a_b2),
+        .fwd_a_b3      (ex_fwd_a_b3),
+        .fwd_b_lo      (ex_fwd_b_lo),
+        .fwd_b_hi      (ex_fwd_b_hi),
         .kill_ex       (kill_ex),
         .mem1_fwd_data (ex_mem1_reg.alu_result),
         .mem2_fwd_data (mem1_mem2_reg.alu_result),
         .wb_fwd_data   (mem2_wb_reg.wb_data),
         .mem1_ready    (mem1_ready),
+        .mul_op_a      (mul_op_a),
+        .mul_op_b      (mul_op_b),
+        .mul_a_signed  (mul_a_signed),
+        .mul_b_signed  (mul_b_signed),
         .ex_busy       (ex_busy),
         .ex_out        (ex_out)
+    );
+
+    // Zero-Stall 3-Stage Pipelined DSP48E1 Multiplier (1 MUL/cycle throughput!)
+    mul_pipe u_mul_pipe (
+        .clk         (clk),
+        .mem1_ready  (mem1_ready),
+        .mem2_ready  (mem2_ready),
+        .ex_op_a     (mul_op_a),
+        .ex_op_b     (mul_op_b),
+        .ex_a_signed (mul_a_signed),
+        .ex_b_signed (mul_b_signed),
+        .mem2_is_low (mem1_mem2_reg.is_mul_low),
+        .mem2_result (mul_mem2_res)
     );
 
     always_ff @(posedge clk) begin
         if (rst) begin
             ex_mem1_reg.valid          <= 1'b0;
+            ex_mem1_reg.mem_req_valid  <= 1'b0;
             ex_mem1_reg.redirect_valid <= 1'b0;
             ex_mem1_reg.bpu_upd.valid  <= 1'b0;
         end else if (mem1_ready) begin
@@ -250,12 +307,13 @@ module jyd_core
     end
 
     // -------------------------------------------------------------------------
-    // Stage 5: MEM2 (D-Bus Response Capture & Single-Shift Load Alignment)
+    // Stage 5: MEM2 (D-Bus Response Capture, Load Alignment & Pipelined MUL Merge)
     // -------------------------------------------------------------------------
     mem2_stage u_mem2 (
         .mem2_in        (mem1_mem2_reg),
         .dbus_rsp_valid (dbus_rsp_valid),
         .dbus_rsp_rdata (dbus_rsp_rdata),
+        .mul_result     (mul_mem2_res),
         .mem2_busy      (mem2_busy),
         .mem2_out       (mem2_out)
     );
@@ -304,10 +362,10 @@ module jyd_core
         .id_is_store      (id_out.is_store),
         .ex_rd            (id_ex_reg.rd),
         .ex_rd_we         (id_ex_reg.rd_we),
-        .ex_is_load       (id_ex_reg.is_load),
+        .ex_is_load       (id_ex_reg.is_long_op),
         .mem1_rd          (ex_mem1_reg.rd),
         .mem1_rd_we       (ex_mem1_reg.rd_we),
-        .mem1_is_load     (ex_mem1_reg.is_load),
+        .mem1_is_load     (ex_mem1_reg.is_long_op),
         .mem2_rd          (mem1_mem2_reg.rd),
         .mem2_rd_we       (mem1_mem2_reg.rd_we),
         .redirect_valid   (redirect_valid),

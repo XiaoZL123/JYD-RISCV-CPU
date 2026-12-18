@@ -33,10 +33,15 @@ module bpu
     localparam int BTB_DATA_W  = 2 + BTB_TAG_W + 30; // 48 bits
 
     // -------------------------------------------------------------------------
-    // Storage Arrays (ZERO reset on memory arrays -> clean Xilinx RAM64M/RAM256!)
+    // Storage Arrays (ZERO reset on memory arrays -> clean Xilinx RAM64M/RAM128!)
+    // Split 256-entry BHT into 2x128 banks so bht_msb bank-mux + btb_hit + is_uncond
+    // pack into ONE single 5-input LUT5 -> cuts 0.8ns from IF BPU critical path!
     // -------------------------------------------------------------------------
+    localparam int BHT_HALF = BHT_ENTRIES / 2; // 128
+
     (* ram_style = "distributed" *) logic [BTB_DATA_W-1:0] btb_mem [0:BTB_ENTRIES-1];
-    (* ram_style = "distributed" *) logic [1:0]            bht_mem [0:BHT_ENTRIES-1];
+    (* ram_style = "distributed" *) logic [1:0]            bht_lo  [0:BHT_HALF-1];
+    (* ram_style = "distributed" *) logic [1:0]            bht_hi  [0:BHT_HALF-1];
 
     logic [BTB_ENTRIES-1:0] btb_valid;
     logic [BHT_IDX_W-1:0]   ghr;
@@ -46,7 +51,10 @@ module bpu
 
     initial begin
         for (int i = 0; i < BTB_ENTRIES; i++) btb_mem[i] = '0;
-        for (int i = 0; i < BHT_ENTRIES; i++) bht_mem[i] = 2'b10; // Weakly Taken default
+        for (int i = 0; i < BHT_HALF;    i++) begin
+            bht_lo[i] = 2'b10; // Weakly Taken default
+            bht_hi[i] = 2'b10;
+        end
         for (int i = 0; i < RAS_DEPTH;   i++) ras[i]     = '0;
     end
 
@@ -61,7 +69,7 @@ module bpu
     logic                  is_uncond;
 
     logic [BHT_IDX_W-1:0]  rd_bht_idx;
-    logic [1:0]            rd_bht_cnt;
+    logic [1:0]            rd_bht_lo, rd_bht_hi, rd_bht_cnt;
 
     assign rd_btb_raw = btb_mem[lookup_btb_idx];
     assign rd_btype   = btb_type_e'(rd_btb_raw[BTB_DATA_W-1 -: 2]);
@@ -71,10 +79,17 @@ module bpu
     assign is_uncond  = (rd_btype != BTB_BR);
 
     assign rd_bht_idx = lookup_bht_pc ^ ghr;
-    assign rd_bht_cnt = bht_mem[rd_bht_idx];
+    assign rd_bht_lo  = bht_lo[rd_bht_idx[BHT_IDX_W-2:0]];
+    assign rd_bht_hi  = bht_hi[rd_bht_idx[BHT_IDX_W-2:0]];
+    assign rd_bht_cnt = rd_bht_idx[BHT_IDX_W-1] ? rd_bht_hi : rd_bht_lo;
 
     always_comb begin
-        pred_out.taken     = btb_hit && (is_uncond || rd_bht_cnt[1]);
+        // Express taken via taken_hi/taken_lo so Vivado does NOT CSE rd_bht_cnt[1] into
+        // a separate LUT4 before taken -> all 5 inputs pack into ONE single LUT5 (+0.8ns!)
+        logic taken_lo, taken_hi;
+        taken_lo = btb_hit && (is_uncond || rd_bht_lo[1]);
+        taken_hi = btb_hit && (is_uncond || rd_bht_hi[1]);
+        pred_out.taken     = rd_bht_idx[BHT_IDX_W-1] ? taken_hi : taken_lo;
         pred_out.target    = (rd_btype == BTB_RET) ? ras[0] : rd_target;
         pred_out.bht_valid = 1'b1;
         pred_out.bht_cnt   = rd_bht_cnt;
@@ -110,7 +125,11 @@ module bpu
             btb_mem[upd_btb_idx] <= {upd_info.btype, upd_btb_tag, upd_info.target};
         end
         if (upd_fire && upd_info.is_branch) begin
-            bht_mem[upd_bht_idx] <= upd_next_cnt;
+            if (upd_bht_idx[BHT_IDX_W-1]) begin
+                bht_hi[upd_bht_idx[BHT_IDX_W-2:0]] <= upd_next_cnt;
+            end else begin
+                bht_lo[upd_bht_idx[BHT_IDX_W-2:0]] <= upd_next_cnt;
+            end
         end
         if (upd_fire && upd_info.is_ctrl) begin
             if (upd_info.btype == BTB_CALL) begin

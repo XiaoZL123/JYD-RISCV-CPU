@@ -9,6 +9,7 @@ RTL_SRCS  := \
 	$(RTL_DIR)/jyd_pkg.sv \
 	$(RTL_DIR)/regfile.sv \
 	$(RTL_DIR)/alu.sv \
+	$(RTL_DIR)/mul_pipe.sv \
 	$(RTL_DIR)/mul_div.sv \
 	$(RTL_DIR)/id_stage.sv \
 	$(RTL_DIR)/ex_stage.sv \

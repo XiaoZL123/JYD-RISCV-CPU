@@ -131,16 +131,18 @@ package jyd_pkg;
         logic [31:0] rs1_or_pc;      // Already holds PC for AUIPC, else rf_rdata1
         logic [31:0] rs2_or_imm;     // Already holds imm for alu_src_b_imm, else rf_rdata2
         logic [31:0] rs2_raw;        // Raw rf_rdata2 for STORE data path
-        fwd_sel_e    fwd_a;          // Pure-FF registered forwarding select for alu_a
-        fwd_sel_e    fwd_b_alu;      // Pure-FF registered forwarding select for alu_b
         fwd_sel_e    fwd_b_store;    // Pure-FF registered forwarding select for store_data
         alu_op_e     alu_op;
         ex_res_sel_e ex_res_sel;     // Pre-decoded 4-way EX mux select (ADD/SLL/SRLA/FAST)
         logic        alu_sub;        // Pre-decoded 1-bit FF for unified add/sub
         logic        alu_is_sra;     // Pre-decoded 1-bit FF for arithmetic right shift
         logic        is_slt;         // Pre-decoded 1-bit FF for SLT/SLTU bit-0 direct mux
-        logic        is_slt_signed;  // Pre-decoded 1-bit FF (1=SLT, 0=SLTU)
-        logic        is_muldiv;
+        logic        is_cmp_signed;  // Unified 1-bit FF for 33-bit comparator (SLT or BLT/BGE)
+        logic        is_mul;         // Pipelined 3-stage DSP48E1 multiply (0 ex_busy stall!)
+        logic        is_mul_low;     // 1 = MD_MUL, 0 = MD_MULH/MULHSU/MULHU
+        logic        mul_a_signed;   // Pre-decoded operand A signedness for mul_pipe
+        logic        mul_b_signed;   // Pre-decoded operand B signedness for mul_pipe
+        logic        is_div;         // Multi-cycle Radix-4 divider (DIV/DIVU/REM/REMU)
         muldiv_op_e  muldiv_op;
         logic        alu_src_a_pc;   // Used in ID for pre-folding
         logic        alu_src_b_imm;  // Used in ID for pre-folding
@@ -148,6 +150,7 @@ package jyd_pkg;
         logic [2:0]  branch_f3;
         logic        is_jal;
         logic        is_jalr;
+        logic        is_jump;        // Pre-decoded (is_jal || is_jalr) -> 1-LUT6 actual_taken!
         logic        is_call;        // Pre-decoded CALL hint for RAS
         logic        is_ret;         // Pre-decoded RET hint for RAS
         logic        jalr_imm_zero;  // 1 when JALR imm_i==0 (enables parallel alu_a==pred check!)
@@ -155,6 +158,7 @@ package jyd_pkg;
         logic        pred_match_bj;  // Pre-computed (pred.target == br_jal_target[31:2]) in ID
         logic        is_load;
         logic        is_store;
+        logic        is_long_op;     // Pre-decoded (is_load || is_mul) FF for 0-LUT hazard_ctrl!
         mem_size_e   mem_size;
         logic        mem_unsigned;
         logic        exc_valid;
@@ -169,9 +173,14 @@ package jyd_pkg;
         logic [4:0]  rd;
         logic        rd_we;
         logic [31:0] alu_result;     // Also holds PC+4 for JAL/JALR, or byte addr for Load/Store
-        logic [31:0] store_data;
+        logic [31:0] store_data;     // Already lane-replicated in EX for fast MEM1!
+        logic [3:0]  dbus_wstrb;     // Pre-computed in EX from add_sub_res[1:0] -> cuts 2 LUTs on BRAM WEA!
         logic        is_load;
         logic        is_store;
+        logic        mem_req_valid;  // Dedicated low-fanout (valid && (is_load || is_store)) FF for MEM1 WEA!
+        logic        is_mul;
+        logic        is_mul_low;
+        logic        is_long_op;     // Pre-decoded (is_load || is_mul) FF for 0-LUT hazard_ctrl!
         mem_size_e   mem_size;
         logic        mem_unsigned;
         logic        redirect_valid;
@@ -181,7 +190,7 @@ package jyd_pkg;
         logic [3:0]  exc_code;
     } ex_mem1_t;
 
-    // MEM1 -> MEM2 stage packet (receives sync BRAM/MMIO response & aligns Loads)
+    // MEM1 -> MEM2 stage packet (pre-decoded sign_sel & load masks -> 220MHz+ MEM2!)
     typedef struct packed {
         logic        valid;
         logic [31:0] pc;
@@ -190,7 +199,15 @@ package jyd_pkg;
         logic        rd_we;
         logic [31:0] alu_result;
         logic [1:0]  byte_off;
+        logic [1:0]  sign_sel;        // Pre-decoded: HALF ? {byte_off[1], 1'b1} : byte_off
+        logic [1:0]  b1_sel;          // 00: non_load/LBU(0), 01: rdata[15:8], 10: rdata[31:24], 11: raw_sign (LB)
+        logic        ld_b1_zero;      // 1 for LBU (pre-zeros non_load_data[15:8] before final LUT6!)
+        logic        ld_hi16_zero;    // 1 for LBU/LHU (pre-zeros non_load_data[31:16] before final LUT5!)
+        logic        ld_hi16_sign;    // 1 for signed LB/LH (selects raw_sign on [31:16])
+        logic        ld_hi16_word;    // 1 for LW (selects rdata[31:16] on [31:16])
         logic        is_load;
+        logic        is_mul;
+        logic        is_mul_low;
         mem_size_e   mem_size;
         logic        mem_unsigned;
         logic        exc_valid;

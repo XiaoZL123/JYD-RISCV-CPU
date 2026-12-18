@@ -49,17 +49,25 @@ module if_stage
     logic [31:0] skid_inst;
     bpu_pred_t   skid_pred;
 
-    // Parallel +4 adders keep redirect & prediction muxes AFTER carry chains
-    logic [31:0] pc_plus4, redirect_plus4, pred_next_pc, next_pc_after_issue;
-    assign pc_plus4            = pc_reg      + 32'd4;
-    assign redirect_plus4      = redirect_pc + 32'd4;
-    assign pred_next_pc        = bpu_pred_in.taken ? {bpu_pred_in.target, 2'b00} : pc_plus4;
-    assign next_pc_after_issue = redirect_valid ? redirect_plus4 : pred_next_pc;
+    // Parallel +4 adders & pre-muxed early non-taken PC keep bpu_pred_in.taken
+    // strictly 1 single LUT3 before pc_reg & BPU shadow FFs (>215 MHz closure!)
+    logic        can_issue, issue_fire, pc_we;
+    (* max_fanout = 12 *) logic use_pred_target;
+    logic [31:0] pc_plus4, redirect_plus4, next_pc_final;
+    (* keep = "true" *) logic [31:0] next_pc_non_taken;
 
-    logic        can_issue;
-    assign can_issue      = redirect_valid || (id_ready && !skid_valid);
+    // Issue immediately when id_ready=1 even while draining skid buffer (eliminates 1-cycle post-stall bubble!)
+    assign can_issue      = redirect_valid || id_ready;
     assign ibus_req_valid = !rst && can_issue;
     assign ibus_req_addr  = redirect_valid ? redirect_pc : pc_reg;
+    assign issue_fire     = ibus_req_valid && ibus_req_ready;
+    assign pc_we          = issue_fire || redirect_valid;
+
+    assign pc_plus4          = pc_reg      + 32'd4;
+    assign redirect_plus4    = redirect_pc + 32'd4;
+    assign next_pc_non_taken = redirect_valid ? (ibus_req_ready ? redirect_plus4 : redirect_pc) : pc_plus4;
+    assign use_pred_target   = !redirect_valid && bpu_pred_in.taken;
+    assign next_pc_final     = use_pred_target ? {bpu_pred_in.target, 2'b00} : next_pc_non_taken;
 
     // Drive BPU from dedicated shadow FFs (cuts pc_reg fanout from 146 to ~20!)
     assign bpu_lookup_btb_idx = bpu_btb_idx_r;
@@ -110,21 +118,21 @@ module if_stage
             skid_inst      <= INST_NOP;
             skid_pred      <= '0;
         end else begin
+            // Single unified PC + BPU shadow update (1 LUT3 after bpu_pred_in.taken!)
+            if (pc_we) begin
+                pc_reg        <= next_pc_final;
+                bpu_btb_idx_r <= next_pc_final[2 +: BTB_IDX_W];
+                bpu_btb_tag_r <= next_pc_final[2 + BTB_IDX_W +: BTB_TAG_W];
+                bpu_bht_pc_r  <= next_pc_final[2 +: BHT_IDX_W];
+            end
+
             // Track issued request -> next cycle's in-flight response
-            if (ibus_req_valid && ibus_req_ready) begin
+            if (issue_fire) begin
                 inflight_valid <= 1'b1;
                 inflight_pc    <= ibus_req_addr;
                 inflight_pred  <= redirect_valid ? redirect_pred_pkt : bpu_pred_in;
-                pc_reg         <= next_pc_after_issue;
-                bpu_btb_idx_r  <= next_pc_after_issue[2 +: BTB_IDX_W];
-                bpu_btb_tag_r  <= next_pc_after_issue[2 + BTB_IDX_W +: BTB_TAG_W];
-                bpu_bht_pc_r   <= next_pc_after_issue[2 +: BHT_IDX_W];
             end else if (redirect_valid) begin
                 inflight_valid <= 1'b0;
-                pc_reg         <= redirect_pc;
-                bpu_btb_idx_r  <= redirect_pc[2 +: BTB_IDX_W];
-                bpu_btb_tag_r  <= redirect_pc[2 + BTB_IDX_W +: BTB_TAG_W];
-                bpu_bht_pc_r   <= redirect_pc[2 +: BHT_IDX_W];
             end else if (inflight_valid && ibus_rsp_valid) begin
                 inflight_valid <= 1'b0;
             end

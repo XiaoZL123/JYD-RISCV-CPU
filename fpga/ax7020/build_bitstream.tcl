@@ -22,11 +22,57 @@ if {[llength $argv] >= 2 && [lindex $argv 1] ne ""} {
 
 set use_pll_200m 0
 set clk_freq_hz  50000000
+set pll_mult     32
+set pll_div      8
 set freq_tag     ""
 if {$freq_mhz eq "200"} {
     set use_pll_200m 1
     set clk_freq_hz  200000000
+    set pll_mult     32
+    set pll_div      8
     set freq_tag     "_200m"
+} elseif {$freq_mhz eq "206"} {
+    set use_pll_200m 1
+    set clk_freq_hz  206250000
+    set pll_mult     33
+    set pll_div      8
+    set freq_tag     "_206m"
+} elseif {$freq_mhz eq "208"} {
+    set use_pll_200m 1
+    set clk_freq_hz  208333333
+    set pll_mult     25
+    set pll_div      6
+    set freq_tag     "_208m"
+} elseif {$freq_mhz eq "210"} {
+    set use_pll_200m 1
+    set clk_freq_hz  210000000
+    set pll_mult     21
+    set pll_div      5
+    set freq_tag     "_210m"
+} elseif {$freq_mhz eq "212"} {
+    set use_pll_200m 1
+    set clk_freq_hz  212500000
+    set pll_mult     34
+    set pll_div      8
+    set freq_tag     "_212m"
+} elseif {$freq_mhz eq "214"} {
+    set use_pll_200m 1
+    set clk_freq_hz  214285714
+    set pll_mult     30
+    set pll_div      7
+    set freq_tag     "_214m"
+} elseif {$freq_mhz eq "216"} {
+    set use_pll_200m 1
+    set clk_freq_hz  216666667
+    set pll_mult     26
+    set pll_div      6
+    set freq_tag     "_216m"
+} elseif {$freq_mhz eq "220"} {
+    set use_pll_200m 1
+    set clk_freq_hz  220000000
+    set pll_mult     22
+    set pll_div      5
+    set freq_tag     "_220m"
 }
 
 puts "============================================================"
@@ -116,6 +162,7 @@ set rtl_files [list \
     "$root_dir/rtl/core/jyd_pkg.sv" \
     "$root_dir/rtl/core/regfile.sv" \
     "$root_dir/rtl/core/alu.sv" \
+    "$root_dir/rtl/core/mul_pipe.sv" \
     "$root_dir/rtl/core/bpu.sv" \
     "$root_dir/rtl/core/if_stage.sv" \
     "$root_dir/rtl/core/id_stage.sv" \
@@ -138,17 +185,28 @@ read_xdc "$script_dir/ax7020_board.xdc"
 synth_design -top ax7020_board_top -part xc7z020clg400-2 \
     -include_dirs [list $rpt_dir] \
     -generic "USE_PLL_200M=${use_pll_200m}" \
-    -generic "CLK_FREQ_HZ=${clk_freq_hz}"
+    -generic "CLK_FREQ_HZ=${clk_freq_hz}" \
+    -generic "PLL_MULT=${pll_mult}" \
+    -generic "PLL_DIV=${pll_div}"
 
 opt_design
 if {$use_pll_200m == 1} {
+    # Keep all 64 DRAM RAMB36E1 tiles in the compact central X2..X5 BRAM array (72 sites for 64 tiles),
+    # avoiding far-left under-PS X0/X1 columns & extreme top/bottom corners for >210 MHz closure!
+    set dram_brams [get_cells -quiet -hier -filter {PRIMITIVE_TYPE =~ BMEM.bram.* && NAME =~ *dram*}]
+    if {[llength $dram_brams] > 0} {
+        create_pblock pblock_dram_center
+        resize_pblock pblock_dram_center -add {RAMB36_X2Y6:RAMB36_X5Y23}
+        add_cells_to_pblock pblock_dram_center $dram_brams
+        puts "Applied compact central DRAM floorplan to [llength $dram_brams] RAMB36E1 tiles (X2Y6:X5Y23)."
+    }
     place_design -directive ExtraTimingOpt
-    phys_opt_design -directive AggressiveExplore
+    phys_opt_design -directive Explore
     route_design -directive Explore
     set pre_wns [get_property SLACK [get_timing_paths -max_paths 1 -setup]]
     if {$pre_wns < 0.0} {
         set_param general.maxThreads 1
-        phys_opt_design -directive AggressiveExplore
+        phys_opt_design -directive Explore
     }
 } else {
     place_design
