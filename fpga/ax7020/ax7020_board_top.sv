@@ -15,7 +15,9 @@
 module ax7020_board_top #(
     parameter int unsigned CLK_FREQ_HZ  = 50_000_000,
     parameter int unsigned BAUD_RATE    = 115_200,
-    parameter bit          USE_PLL_200M = 1'b0
+    parameter bit          USE_PLL_200M = 1'b0,
+    parameter int unsigned PLL_MULT     = 32,          // 50 * 32 / 8 = 200 MHz; 50 * 34 / 8 = 212.5 MHz
+    parameter int unsigned PLL_DIV      = 8
 ) (
     input  logic       sys_clk,    // U18: 50 MHz PL crystal oscillator
     input  logic       key_rst_n,  // N15: PL KEY1 (active-low reset)
@@ -46,10 +48,10 @@ module ax7020_board_top #(
 
             PLLE2_BASE #(
                 .BANDWIDTH          ("OPTIMIZED"),
-                .CLKFBOUT_MULT      (32),
+                .CLKFBOUT_MULT      (PLL_MULT),
                 .CLKFBOUT_PHASE     (0.0),
                 .CLKIN1_PERIOD      (20.000),
-                .CLKOUT0_DIVIDE     (8),
+                .CLKOUT0_DIVIDE     (PLL_DIV),
                 .CLKOUT0_DUTY_CYCLE (0.5),
                 .CLKOUT0_PHASE      (0.0),
                 .DIVCLK_DIVIDE      (1),
@@ -211,15 +213,28 @@ module ax7020_board_top #(
     logic        rsp_bank_r;
     logic        rsp_from_mmio_r;
 
-    logic dram0_we, dram1_we;
-    assign dram0_we = dbus_req_valid && is_dram_req && !dram_bank && dbus_req_we;
-    assign dram1_we = dbus_req_valid && is_dram_req &&  dram_bank && dbus_req_we;
+    // Clean 2-LUT write-enable decode with max_fanout=6 (allows local replication next to each BRAM!)
+    (* max_fanout = 6 *) logic dram_hi0, dram_hi1, dram_wr_en;
+    assign dram_hi0   = (dbus_req_addr[31:26] == 6'b1000_00);
+    assign dram_hi1   = (dbus_req_addr[25:20] == 6'b00_0001);
+    assign dram_wr_en = (dbus_req_addr[19:18] == 2'b00) && dbus_req_valid && dbus_req_we;
+
+    logic dram0_we_b0, dram0_we_b1, dram0_we_b2, dram0_we_b3;
+    logic dram1_we_b0, dram1_we_b1, dram1_we_b2, dram1_we_b3;
+    assign dram0_we_b0 = dram_hi0 && dram_hi1 && dram_wr_en && !dram_bank && dbus_req_wstrb[0];
+    assign dram0_we_b1 = dram_hi0 && dram_hi1 && dram_wr_en && !dram_bank && dbus_req_wstrb[1];
+    assign dram0_we_b2 = dram_hi0 && dram_hi1 && dram_wr_en && !dram_bank && dbus_req_wstrb[2];
+    assign dram0_we_b3 = dram_hi0 && dram_hi1 && dram_wr_en && !dram_bank && dbus_req_wstrb[3];
+    assign dram1_we_b0 = dram_hi0 && dram_hi1 && dram_wr_en &&  dram_bank && dbus_req_wstrb[0];
+    assign dram1_we_b1 = dram_hi0 && dram_hi1 && dram_wr_en &&  dram_bank && dbus_req_wstrb[1];
+    assign dram1_we_b2 = dram_hi0 && dram_hi1 && dram_wr_en &&  dram_bank && dbus_req_wstrb[2];
+    assign dram1_we_b3 = dram_hi0 && dram_hi1 && dram_wr_en &&  dram_bank && dbus_req_wstrb[3];
 
     always_ff @(posedge core_clk) begin
-        if (dram0_we && dbus_req_wstrb[0]) dram0_b0[dram_widx] <= dbus_req_wdata[7:0];
-        if (dram0_we && dbus_req_wstrb[1]) dram0_b1[dram_widx] <= dbus_req_wdata[15:8];
-        if (dram0_we && dbus_req_wstrb[2]) dram0_b2[dram_widx] <= dbus_req_wdata[23:16];
-        if (dram0_we && dbus_req_wstrb[3]) dram0_b3[dram_widx] <= dbus_req_wdata[31:24];
+        if (dram0_we_b0) dram0_b0[dram_widx] <= dbus_req_wdata[7:0];
+        if (dram0_we_b1) dram0_b1[dram_widx] <= dbus_req_wdata[15:8];
+        if (dram0_we_b2) dram0_b2[dram_widx] <= dbus_req_wdata[23:16];
+        if (dram0_we_b3) dram0_b3[dram_widx] <= dbus_req_wdata[31:24];
         dram0_rdata_r <= {
             dram0_b3[dram_widx],
             dram0_b2[dram_widx],
@@ -229,10 +244,10 @@ module ax7020_board_top #(
     end
 
     always_ff @(posedge core_clk) begin
-        if (dram1_we && dbus_req_wstrb[0]) dram1_b0[dram_widx] <= dbus_req_wdata[7:0];
-        if (dram1_we && dbus_req_wstrb[1]) dram1_b1[dram_widx] <= dbus_req_wdata[15:8];
-        if (dram1_we && dbus_req_wstrb[2]) dram1_b2[dram_widx] <= dbus_req_wdata[23:16];
-        if (dram1_we && dbus_req_wstrb[3]) dram1_b3[dram_widx] <= dbus_req_wdata[31:24];
+        if (dram1_we_b0) dram1_b0[dram_widx] <= dbus_req_wdata[7:0];
+        if (dram1_we_b1) dram1_b1[dram_widx] <= dbus_req_wdata[15:8];
+        if (dram1_we_b2) dram1_b2[dram_widx] <= dbus_req_wdata[23:16];
+        if (dram1_we_b3) dram1_b3[dram_widx] <= dbus_req_wdata[31:24];
         dram1_rdata_r <= {
             dram1_b3[dram_widx],
             dram1_b2[dram_widx],
@@ -415,7 +430,7 @@ module ax7020_board_top #(
     //     KEY3        : dmem1_val[7:4]
     //     KEY2 + KEY3 : dmem1_val[11:8]
     //     KEY4        : dmem1_val[15:12]
-    //     KEY2 + KEY4 : run_cycles[19:16]  (6-stage CoreMark = 0x8 -> LED4 only)
+    //     KEY2 + KEY4 : run_cycles[19:16]  (CoreMark 392,132 cyc = 0x5 -> LED1+LED3)
     //     KEY3 + KEY4 : Clock/PLL status   ({locked_sync, USE_PLL_200M, 2'b00} -> 200M locked = LED4+LED3)
     // -------------------------------------------------------------------------
     logic [3:0] led_active_high;

@@ -72,15 +72,28 @@ module ax7020_bench_top (
     logic        rsp_from_mmio_r;
     logic [31:0] led_reg, seg_reg, cnt_reg;
 
-    logic dram0_we, dram1_we;
-    assign dram0_we = dbus_req_valid && is_dram_req && !dram_bank && dbus_req_we;
-    assign dram1_we = dbus_req_valid && is_dram_req &&  dram_bank && dbus_req_we;
+    // Clean 2-LUT write-enable decode with max_fanout=6 (allows local replication next to each BRAM!)
+    (* max_fanout = 6 *) logic dram_hi0, dram_hi1, dram_wr_en;
+    assign dram_hi0   = (dbus_req_addr[31:26] == 6'b1000_00);
+    assign dram_hi1   = (dbus_req_addr[25:20] == 6'b00_0001);
+    assign dram_wr_en = (dbus_req_addr[19:18] == 2'b00) && dbus_req_valid && dbus_req_we;
+
+    logic dram0_we_b0, dram0_we_b1, dram0_we_b2, dram0_we_b3;
+    logic dram1_we_b0, dram1_we_b1, dram1_we_b2, dram1_we_b3;
+    assign dram0_we_b0 = dram_hi0 && dram_hi1 && dram_wr_en && !dram_bank && dbus_req_wstrb[0];
+    assign dram0_we_b1 = dram_hi0 && dram_hi1 && dram_wr_en && !dram_bank && dbus_req_wstrb[1];
+    assign dram0_we_b2 = dram_hi0 && dram_hi1 && dram_wr_en && !dram_bank && dbus_req_wstrb[2];
+    assign dram0_we_b3 = dram_hi0 && dram_hi1 && dram_wr_en && !dram_bank && dbus_req_wstrb[3];
+    assign dram1_we_b0 = dram_hi0 && dram_hi1 && dram_wr_en &&  dram_bank && dbus_req_wstrb[0];
+    assign dram1_we_b1 = dram_hi0 && dram_hi1 && dram_wr_en &&  dram_bank && dbus_req_wstrb[1];
+    assign dram1_we_b2 = dram_hi0 && dram_hi1 && dram_wr_en &&  dram_bank && dbus_req_wstrb[2];
+    assign dram1_we_b3 = dram_hi0 && dram_hi1 && dram_wr_en &&  dram_bank && dbus_req_wstrb[3];
 
     always_ff @(posedge clk) begin
-        if (dram0_we && dbus_req_wstrb[0]) dram0_b0[dram_widx] <= dbus_req_wdata[7:0];
-        if (dram0_we && dbus_req_wstrb[1]) dram0_b1[dram_widx] <= dbus_req_wdata[15:8];
-        if (dram0_we && dbus_req_wstrb[2]) dram0_b2[dram_widx] <= dbus_req_wdata[23:16];
-        if (dram0_we && dbus_req_wstrb[3]) dram0_b3[dram_widx] <= dbus_req_wdata[31:24];
+        if (dram0_we_b0) dram0_b0[dram_widx] <= dbus_req_wdata[7:0];
+        if (dram0_we_b1) dram0_b1[dram_widx] <= dbus_req_wdata[15:8];
+        if (dram0_we_b2) dram0_b2[dram_widx] <= dbus_req_wdata[23:16];
+        if (dram0_we_b3) dram0_b3[dram_widx] <= dbus_req_wdata[31:24];
         dram0_rdata_r <= {
             dram0_b3[dram_widx],
             dram0_b2[dram_widx],
@@ -90,10 +103,10 @@ module ax7020_bench_top (
     end
 
     always_ff @(posedge clk) begin
-        if (dram1_we && dbus_req_wstrb[0]) dram1_b0[dram_widx] <= dbus_req_wdata[7:0];
-        if (dram1_we && dbus_req_wstrb[1]) dram1_b1[dram_widx] <= dbus_req_wdata[15:8];
-        if (dram1_we && dbus_req_wstrb[2]) dram1_b2[dram_widx] <= dbus_req_wdata[23:16];
-        if (dram1_we && dbus_req_wstrb[3]) dram1_b3[dram_widx] <= dbus_req_wdata[31:24];
+        if (dram1_we_b0) dram1_b0[dram_widx] <= dbus_req_wdata[7:0];
+        if (dram1_we_b1) dram1_b1[dram_widx] <= dbus_req_wdata[15:8];
+        if (dram1_we_b2) dram1_b2[dram_widx] <= dbus_req_wdata[23:16];
+        if (dram1_we_b3) dram1_b3[dram_widx] <= dbus_req_wdata[31:24];
         dram1_rdata_r <= {
             dram1_b3[dram_widx],
             dram1_b2[dram_widx],

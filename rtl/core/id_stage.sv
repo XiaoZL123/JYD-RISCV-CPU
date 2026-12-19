@@ -55,6 +55,8 @@ module id_stage
         id_out.alu_op        = ALU_ADD;
         id_out.muldiv_op     = MD_MUL;
         id_out.mem_size      = MEM_WORD;
+        id_out.pred          = id_in.pred;
+        id_out.pred_match_bj = (id_in.pred.target == id_out.br_jal_target[31:2]);
         id_out.exc_valid     = id_in.exc_valid;
         id_out.exc_code      = id_in.exc_code;
 
@@ -147,8 +149,12 @@ module id_stage
                 id_out.uses_rs2      = 1'b1;
                 id_out.rd_we         = 1'b1;
                 if (f7 == 7'b0000001) begin
-                    id_out.is_muldiv = 1'b1;
-                    id_out.muldiv_op = muldiv_op_e'(f3);
+                    id_out.muldiv_op    = muldiv_op_e'(f3);
+                    id_out.is_mul       = !f3[2];
+                    id_out.is_mul_low   = (f3 == 3'b000);
+                    id_out.mul_a_signed = (f3 == 3'b001) || (f3 == 3'b010); // MULH, MULHSU
+                    id_out.mul_b_signed = (f3 == 3'b001);                   // MULH
+                    id_out.is_div       = f3[2];
                 end else begin
                     unique case (f3)
                         3'b000: id_out.alu_op = f7[5] ? ALU_SUB : ALU_ADD;
@@ -168,16 +174,27 @@ module id_stage
             end
         endcase
 
-        // Pre-fold PC / immediate and pre-decode 1-bit ALU control flags for >200MHz EX
+        // Pre-decode CALL / RET hints & zero-offset JALR fast check (cuts adder->eq chain!)
+        id_out.is_jump       = id_out.is_jal || id_out.is_jalr;
+        id_out.is_call       = id_out.is_jump && ((id_out.rd == 5'd1) || (id_out.rd == 5'd5));
+        id_out.is_ret        = id_out.is_jalr && (id_out.rd == 5'd0) &&
+                               ((id_out.rs1 == 5'd1) || (id_out.rs1 == 5'd5));
+        id_out.jalr_imm_zero = (inst[31:20] == 12'd0);
+
+        // Pre-fold PC / immediate and pre-decode 1-bit ALU control flags for >220MHz EX
         id_out.rs1_or_pc     = id_out.alu_src_a_pc  ? id_in.pc : rf_rdata1;
         id_out.rs2_or_imm    = id_out.alu_src_b_imm ? imm_sel  : rf_rdata2;
         id_out.alu_sub       = (id_out.alu_op == ALU_SUB);
         id_out.alu_is_sra    = (id_out.alu_op == ALU_SRA);
-        id_out.is_slt        = !id_out.is_jal && !id_out.is_jalr && !id_out.is_muldiv &&
+        id_out.is_slt        = !id_out.is_jal && !id_out.is_jalr && !id_out.is_mul && !id_out.is_div &&
                                ((id_out.alu_op == ALU_SLT) || (id_out.alu_op == ALU_SLTU));
-        id_out.is_slt_signed = (id_out.alu_op == ALU_SLT);
+        // Unified 33-bit comparator signedness: BRANCH (BLT/BGE -> f3[1]==0) or ALU_SLT
+        id_out.is_cmp_signed = id_out.is_branch ? !f3[1] : (id_out.alu_op == ALU_SLT);
+        // Pre-fold (rd != 0) ONCE in ID to remove 6 redundant 5-bit zero-checks in hazard_ctrl!
+        id_out.rd_we         = id_out.rd_we && (id_out.rd != 5'd0);
+        id_out.is_long_op    = (id_out.is_load || id_out.is_mul) && (id_out.rd != 5'd0);
 
-        if (id_out.is_jal || id_out.is_jalr || id_out.is_muldiv) begin
+        if (id_out.is_jal || id_out.is_jalr || id_out.is_div) begin
             id_out.ex_res_sel = EX_RES_FAST;
         end else if ((id_out.alu_op == ALU_ADD) || (id_out.alu_op == ALU_SUB)) begin
             id_out.ex_res_sel = EX_RES_ADD;

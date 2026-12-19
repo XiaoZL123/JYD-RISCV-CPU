@@ -1,16 +1,12 @@
 `timescale 1ns / 1ps
 // =============================================================================
-// RV32M Hardware Multiplier & Divider Unit (>200 MHz Timing Closed)
-//   - S_IDLE: pure operand capture (zero combo overhead after EX forward mux)
-//   - Multiply (4 stall cycles):
-//       S_MUL1: 4x 17s x 17s -> DSP48E1 MREG
-//       S_MUL2: mid = p_lh + p_hl -> DSP48E1 PREG (CLK->P ~0.74 ns)
-//       S_MUL3: single 48-bit 2-input add -> result_r (< 3.0 ns)
-//   - Divide (Radix-4, 2 bits/cycle = 16 steps):
-//       S_DIV_PREP1: edge-case check + register |a|, |b| (< 2.2 ns)
-//       S_DIV_PREP2: |a|<|b| early-out + unconditionally compute d1/d2/d3 (< 2.4 ns)
-//       S_DIV_RUN  : 16x Radix-4 restoring step
-//       S_DIV_FIX  : sign restoration -> result_r
+// RV32M Hardware Radix-4 Divider Unit (>225 MHz Timing Closed)
+//   (Multiply moved to dedicated zero-stall 3-stage DSP48E1 mul_pipe.sv!)
+//   - S_IDLE      : pure operand capture (zero combo overhead after EX forward mux)
+//   - S_DIV_PREP1 : edge-case check (div-by-0, INT_MIN/-1) + register |a|, |b|
+//   - S_DIV_PREP2 : |a|<|b| early-out + unconditionally compute d1/d2/d3
+//   - S_DIV_RUN   : 16x Radix-4 restoring step (2 bits/cycle)
+//   - S_DIV_FIX   : sign restoration -> result_r
 // =============================================================================
 
 module mul_div
@@ -29,43 +25,19 @@ module mul_div
     output logic [31:0] result
 );
 
-    typedef enum logic [3:0] {
-        S_IDLE      = 4'd0,
-        S_MUL1      = 4'd1,
-        S_MUL2      = 4'd2,
-        S_MUL3      = 4'd3,
-        S_DIV_PREP1 = 4'd4,
-        S_DIV_PREP2 = 4'd5,
-        S_DIV_RUN   = 4'd6,
-        S_DIV_FIX   = 4'd7,
-        S_DONE      = 4'd8
+    typedef enum logic [2:0] {
+        S_IDLE      = 3'd0,
+        S_DIV_PREP1 = 3'd1,
+        S_DIV_PREP2 = 3'd2,
+        S_DIV_RUN   = 3'd3,
+        S_DIV_FIX   = 3'd4,
+        S_DONE      = 3'd5
     } state_e;
 
     state_e      state;
-    muldiv_op_e  op_r;
     logic [31:0] result_r;
 
-    // -------------------------------------------------------------------------
-    // Multiplier Pipeline Registers (4x 17s x 17s -> DSP48E1 A/B + M + P regs)
-    // -------------------------------------------------------------------------
-    logic signed [16:0] a_lo_r, a_hi_r, b_lo_r, b_hi_r;
-    logic signed [33:0] p_ll_r, p_lh_r, p_hl_r, p_hh_r;
-    logic signed [34:0] mul_mid_r;
-    logic [31:0]        p_ll_d_r, p_hh_d_r;
-
-    logic mul_a_signed, mul_b_signed;
-    assign mul_a_signed = (op == MD_MULH) || (op == MD_MULHSU);
-    assign mul_b_signed = (op == MD_MULH);
-
-    // Pure FF -> single 48-bit 2-input adder in S_MUL3 (< 2.8 ns!)
-    logic [47:0] mul_hi48;
-    always_comb begin
-        mul_hi48 = {p_hh_d_r, p_ll_d_r[31:16]} + {{13{mul_mid_r[34]}}, mul_mid_r};
-    end
-
-    // -------------------------------------------------------------------------
-    // Radix-4 Divider Registers & Combinational Step (2 bits/cycle)
-    // -------------------------------------------------------------------------
+    // Radix-4 Divider Registers
     logic [31:0] div_a_r, div_b_r;
     logic [31:0] div_abs_a_r, div_abs_b_r;
     logic        div_signed_r, div_is_rem_r, div_neg_q_r, div_neg_r_r;
@@ -73,7 +45,7 @@ module mul_div
     logic [33:0] div_d1_r, div_d2_r, div_d3_r;
     logic [3:0]  div_cnt_r;
 
-    logic        div_req_signed, div_req_rem;
+    logic div_req_signed, div_req_rem;
     assign div_req_signed = (op == MD_DIV) || (op == MD_REM);
     assign div_req_rem    = (op == MD_REM) || (op == MD_REMU);
 
@@ -124,48 +96,17 @@ module mul_div
             unique case (state)
                 S_IDLE: begin
                     if (req_valid && mem_ready) begin
-                        op_r <= op;
-                        if (!op[2]) begin
-                            a_lo_r <= $signed({1'b0, op_a[15:0]});
-                            a_hi_r <= $signed({mul_a_signed & op_a[31], op_a[31:16]});
-                            b_lo_r <= $signed({1'b0, op_b[15:0]});
-                            b_hi_r <= $signed({mul_b_signed & op_b[31], op_b[31:16]});
-                            state  <= S_MUL1;
-                        end else begin
-                            div_a_r      <= op_a;
-                            div_b_r      <= op_b;
-                            div_signed_r <= div_req_signed;
-                            div_is_rem_r <= div_req_rem;
-                            div_neg_q_r  <= div_req_signed && (op_a[31] ^ op_b[31]);
-                            div_neg_r_r  <= div_req_signed && op_a[31];
-                            state        <= S_DIV_PREP1;
-                        end
+                        div_a_r      <= op_a;
+                        div_b_r      <= op_b;
+                        div_signed_r <= div_req_signed;
+                        div_is_rem_r <= div_req_rem;
+                        div_neg_q_r  <= div_req_signed && (op_a[31] ^ op_b[31]);
+                        div_neg_r_r  <= div_req_signed && op_a[31];
+                        state        <= S_DIV_PREP1;
                     end
                 end
 
-                S_MUL1: begin
-                    p_ll_r <= a_lo_r * b_lo_r;
-                    p_lh_r <= a_lo_r * b_hi_r;
-                    p_hl_r <= a_hi_r * b_lo_r;
-                    p_hh_r <= a_hi_r * b_hi_r;
-                    state  <= S_MUL2;
-                end
-
-                S_MUL2: begin
-                    // Registers DSP PREG output so S_MUL3 starts from fast FF/PREG!
-                    mul_mid_r <= $signed({p_lh_r[33], p_lh_r}) + $signed({p_hl_r[33], p_hl_r});
-                    p_ll_d_r  <= p_ll_r[31:0];
-                    p_hh_d_r  <= p_hh_r[31:0];
-                    state     <= S_MUL3;
-                end
-
-                S_MUL3: begin
-                    result_r <= (op_r == MD_MUL) ? {mul_hi48[15:0], p_ll_d_r[15:0]} : mul_hi48[47:16];
-                    state    <= S_DONE;
-                end
-
                 S_DIV_PREP1: begin
-                    // Always register magnitudes (no high-fanout CE gating!)
                     div_abs_a_r <= abs_a;
                     div_abs_b_r <= abs_b;
                     if (div_b_r == 32'd0) begin
@@ -180,7 +121,6 @@ module mul_div
                 end
 
                 S_DIV_PREP2: begin
-                    // Always load d1/d2/d3/quot/rem unconditionally (eliminates 66-fanout CE!)
                     div_quot_r <= div_abs_a_r;
                     div_rem_r  <= 32'd0;
                     div_d1_r   <= {2'b00, div_abs_b_r};

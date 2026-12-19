@@ -65,11 +65,13 @@ module hazard_ctrl
     logic mem1_ld_rs1, mem1_ld_rs2;
     logic load_use_hazard;
 
-    assign ex_ld_rs1   = ex_eff && ex_is_load && (ex_rd != 5'd0) && id_uses_rs1 && (id_rs1 == ex_rd);
-    assign ex_ld_rs2   = ex_eff && ex_is_load && (ex_rd != 5'd0) && id_uses_rs2 && (id_rs2 == ex_rd);
+    // Note: ex_rd_we / mem1_rd_we / mem2_rd_we / ex_is_load / mem1_is_load are ALREADY
+    // pre-gated by (rd != 5'd0) in ID stage -> removes 1 full LUT level on every check!
+    assign ex_ld_rs1   = ex_eff && ex_is_load && id_uses_rs1 && (id_rs1 == ex_rd);
+    assign ex_ld_rs2   = ex_eff && ex_is_load && id_uses_rs2 && (id_rs2 == ex_rd);
 
-    assign mem1_ld_rs1 = mem1_valid && mem1_is_load && (mem1_rd != 5'd0) && id_uses_rs1 && (id_rs1 == mem1_rd);
-    assign mem1_ld_rs2 = mem1_valid && mem1_is_load && (mem1_rd != 5'd0) && id_uses_rs2 && (id_rs2 == mem1_rd);
+    assign mem1_ld_rs1 = mem1_valid && mem1_is_load && id_uses_rs1 && (id_rs1 == mem1_rd);
+    assign mem1_ld_rs2 = mem1_valid && mem1_is_load && id_uses_rs2 && (id_rs2 == mem1_rd);
 
     assign load_use_hazard = id_valid && (ex_ld_rs1 || ex_ld_rs2 || mem1_ld_rs1 || mem1_ld_rs2);
 
@@ -89,21 +91,21 @@ module hazard_ctrl
     //   current MEM2 -> next-cycle WB   (FWD_WB, includes aligned Loads!)
     fwd_sel_e raw_fwd_rs1, raw_fwd_rs2;
     always_comb begin
-        if (ex_eff && ex_rd_we && !ex_is_load && (ex_rd != 5'd0) && (ex_rd == id_rs1)) begin
+        if (ex_eff && ex_rd_we && !ex_is_load && (ex_rd == id_rs1)) begin
             raw_fwd_rs1 = FWD_MEM1;
-        end else if (mem1_valid && mem1_rd_we && !mem1_is_load && (mem1_rd != 5'd0) && (mem1_rd == id_rs1)) begin
+        end else if (mem1_valid && mem1_rd_we && !mem1_is_load && (mem1_rd == id_rs1)) begin
             raw_fwd_rs1 = FWD_MEM2;
-        end else if (mem2_valid && mem2_rd_we && (mem2_rd != 5'd0) && (mem2_rd == id_rs1)) begin
+        end else if (mem2_valid && mem2_rd_we && (mem2_rd == id_rs1)) begin
             raw_fwd_rs1 = FWD_WB;
         end else begin
             raw_fwd_rs1 = FWD_NONE;
         end
 
-        if (ex_eff && ex_rd_we && !ex_is_load && (ex_rd != 5'd0) && (ex_rd == id_rs2)) begin
+        if (ex_eff && ex_rd_we && !ex_is_load && (ex_rd == id_rs2)) begin
             raw_fwd_rs2 = FWD_MEM1;
-        end else if (mem1_valid && mem1_rd_we && !mem1_is_load && (mem1_rd != 5'd0) && (mem1_rd == id_rs2)) begin
+        end else if (mem1_valid && mem1_rd_we && !mem1_is_load && (mem1_rd == id_rs2)) begin
             raw_fwd_rs2 = FWD_MEM2;
-        end else if (mem2_valid && mem2_rd_we && (mem2_rd != 5'd0) && (mem2_rd == id_rs2)) begin
+        end else if (mem2_valid && mem2_rd_we && (mem2_rd == id_rs2)) begin
             raw_fwd_rs2 = FWD_WB;
         end else begin
             raw_fwd_rs2 = FWD_NONE;
